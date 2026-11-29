@@ -95,14 +95,15 @@ fn dpapi_roundtrip_and_legacy_fallback() {
     let enc = crypto::encrypt_dpapi(secret).expect("DPAPI encrypt deve funcionar no Windows");
     assert!(enc.starts_with("dpapi:"));
 
-    let dec = crypto::decrypt_dpapi(&enc, None).expect("DPAPI decrypt deve funcionar");
+    let dec = crypto::decrypt_dpapi(&enc).expect("DPAPI decrypt deve funcionar");
     assert_eq!(dec.as_str(), secret);
 
-    assert_eq!(crypto::decrypt_dpapi("", None).unwrap().as_str(), "");
-    assert_eq!(
-        crypto::decrypt_dpapi("unknown:abc", None).unwrap().as_str(),
-        ""
-    );
+    assert_eq!(crypto::decrypt_dpapi("").unwrap().as_str(), "");
+    assert_eq!(crypto::decrypt_dpapi("unknown:abc").unwrap().as_str(), "");
+
+    // Senhas gravadas pelo Electron (prefixo v10) retornam orientação de migração via .rdpbackup
+    let v10_err = crypto::decrypt_dpapi("dpapi:djEwYWJj").unwrap_err().to_string();
+    assert!(v10_err.contains(".rdpbackup"));
 
     // Monta um valor no formato legado fallback:<iv_hex>:<tag_hex>:<ct_hex>
     let computer_name = std::env::var("COMPUTERNAME")
@@ -126,7 +127,7 @@ fn dpapi_roundtrip_and_legacy_fallback() {
         hex::encode(&buf)
     );
 
-    let dec_legacy = crypto::decrypt_dpapi(&legacy, None).expect("fallback decrypt deve funcionar");
+    let dec_legacy = crypto::decrypt_dpapi(&legacy).expect("fallback decrypt deve funcionar");
     assert_eq!(dec_legacy.as_str(), secret);
 }
 

@@ -143,7 +143,17 @@ fn embed_windows_resources(manifest_dir: &Path, build_number: &str) {
         res.set_icon(icon_path.to_str().unwrap());
     }
     res.set("ProductName", "Windows RDP Manager");
-    res.set("FileDescription", "Windows RDP Manager");
+    res.set(
+        "FileDescription",
+        "Windows RDP Manager - Gerenciador de conexões RDP",
+    );
+    res.set("CompanyName", "Vagner Luz do Carmo");
+    res.set(
+        "LegalCopyright",
+        "Copyright (c) 2025-2026 Vagner Luz do Carmo (MIT)",
+    );
+    res.set("OriginalFilename", "windows-rdp-manager.exe");
+    res.set("InternalName", "windows-rdp-manager");
     if let Ok(ver) = env::var("CARGO_PKG_VERSION") {
         let build = if build_number.is_empty() { "0" } else { build_number };
         res.set("FileVersion", &format!("{ver}.{build}"));

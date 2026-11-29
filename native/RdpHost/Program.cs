@@ -1,9 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("RdpHost")]
+[assembly: AssemblyDescription("Host de sessão RDP embutida do Windows RDP Manager")]
+[assembly: AssemblyCompany("Vagner Luz do Carmo")]
+[assembly: AssemblyProduct("Windows RDP Manager")]
+[assembly: AssemblyCopyright("Copyright (c) 2025-2026 Vagner Luz do Carmo (MIT)")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace RdpManager.Host
 {

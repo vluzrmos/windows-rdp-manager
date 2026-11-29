@@ -9,8 +9,8 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 ## 🔒 Segurança e Armazenamento de Senhas
 
 1. **Windows DPAPI (Data Protection API)**:
-   - Todas as senhas salvas em `%APPDATA%\windows-rdp-manager\connections.json` são criptografadas em repouso via Win32 `CryptProtectData` (`CRYPTPROTECT_UI_FORBIDDEN`), mantendo compatibilidade de leitura com perfis gravados em versões anteriores (`v10` / `fallback:`).
-   - A chave de criptografia é vinculada à sua conta de usuário do Windows e ao hardware da máquina.
+   - Todas as senhas salvas em `%APPDATA%\windows-rdp-manager\connections.json` são criptografadas em repouso utilizando exclusivamente a Win32 DPAPI (`CryptProtectData` com `CRYPTPROTECT_UI_FORBIDDEN`).
+   - A chave de criptografia é vinculada à sua conta de usuário do Windows e ao hardware da máquina. Para migrar senhas da versão v1 (Electron), utilize **Backup & Exportar (`.rdpbackup`)** antes de importar na versão atual.
 2. **Cliente Embutido em Memória & Credential Manager (`CredWriteW`)**:
    - No modo **Cliente Embutido** (padrão), a senha é entregue ao controle ActiveX (`mstscax.dll`) em memória via stdin JSON sem passar pelo Credential Manager nem pela linha de comando.
    - Nos modos `mstsc.exe /v` e `.rdp`, a credencial temporária (`TERMSRV/<host>`) é gravada com persistência de sessão (`CRED_PERSIST_SESSION`) via `CredWriteW` nativo em Rust e removida automaticamente (`CredDeleteW`) quando a última sessão é encerrada.

@@ -173,7 +173,7 @@ impl StorageService {
             return Ok(Zeroizing::new(String::new()));
         }
 
-        let password = crypto::decrypt_dpapi(enc, Some(&self.data_dir))?;
+        let password = crypto::decrypt_dpapi(enc)?;
         if !password.is_empty()
             && enc.starts_with("fallback:")
             && let Ok(re_encrypted) = crypto::encrypt_dpapi(&password)
@@ -202,7 +202,7 @@ impl StorageService {
         for mut c in connections {
             let plain = match c.encrypted_password.as_deref() {
                 Some(enc) if !enc.is_empty() => {
-                    let dec = crypto::decrypt_dpapi(enc, Some(&self.data_dir))
+                    let dec = crypto::decrypt_dpapi(enc)
                         .unwrap_or_else(|_| Zeroizing::new(String::new()));
                     if dec.is_empty() {
                         None

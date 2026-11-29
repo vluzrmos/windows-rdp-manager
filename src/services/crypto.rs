@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag};
 use anyhow::{Context, Result, anyhow};
@@ -8,9 +6,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
 use scrypt::{Params as ScryptParams, scrypt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize};
 use sha2::Sha256;
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
@@ -29,16 +26,6 @@ struct BackupEnvelope {
     version: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct LocalState {
-    os_crypt: Option<OsCryptState>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OsCryptState {
-    encrypted_key: Option<String>,
-}
-
 /// Criptografa uma string usando a Windows DPAPI (`CryptProtectData`).
 /// Em caso de string vazia, retorna vazio sem erro.
 pub fn encrypt_dpapi(plain_text: &str) -> Result<String> {
@@ -49,9 +36,9 @@ pub fn encrypt_dpapi(plain_text: &str) -> Result<String> {
     Ok(format!("dpapi:{}", BASE64_STANDARD.encode(&encrypted)))
 }
 
-/// Descriptografa uma string salva em `dpapi:` (raw DPAPI ou Chromium OSCrypt `v10`)
+/// Descriptografa uma string salva em `dpapi:` (Windows DPAPI)
 /// ou no formato legado `fallback:`. Qualquer outro formato é rejeitado.
-pub fn decrypt_dpapi(cipher_text: &str, user_data_dir: Option<&Path>) -> Result<Zeroizing<String>> {
+pub fn decrypt_dpapi(cipher_text: &str) -> Result<Zeroizing<String>> {
     if cipher_text.is_empty() {
         return Ok(Zeroizing::new(String::new()));
     }
@@ -61,16 +48,12 @@ pub fn decrypt_dpapi(cipher_text: &str, user_data_dir: Option<&Path>) -> Result<
             .decode(b64.trim())
             .context("Base64 inválido em senha dpapi:")?;
 
-        // Suporte ao formato Chromium OSCrypt v10 (usado pelo Electron safeStorage)
-        if raw.starts_with(b"v10")
-            && raw.len() >= 3 + 12 + 16
-            && let Some(dir) = user_data_dir
-            && let Ok(plain) = try_decrypt_os_crypt_v10(&raw, dir)
-        {
-            return Ok(plain);
+        if raw.starts_with(b"v10") {
+            return Err(anyhow!(
+                "Senha gravada pela versão anterior (Electron). Migre usando Exportar/Importar (.rdpbackup) ou atualize a senha no perfil."
+            ));
         }
 
-        // Blob DPAPI direto (CryptProtectData)
         let bytes = dpapi_unprotect(&raw)?;
         let text = String::from_utf8(bytes.to_vec())
             .context("Conteúdo DPAPI não é UTF-8 válido")?;
@@ -82,49 +65,6 @@ pub fn decrypt_dpapi(cipher_text: &str, user_data_dir: Option<&Path>) -> Result<
     }
 
     Ok(Zeroizing::new(String::new()))
-}
-
-fn try_decrypt_os_crypt_v10(raw: &[u8], user_data_dir: &Path) -> Result<Zeroizing<String>> {
-    let local_state_path = user_data_dir.join("Local State");
-    let content = std::fs::read_to_string(&local_state_path)
-        .context("Local State ausente")?;
-    let parsed: LocalState = serde_json::from_str(&content)?;
-    let enc_key_b64 = parsed
-        .os_crypt
-        .and_then(|o| o.encrypted_key)
-        .ok_or_else(|| anyhow!("os_crypt.encrypted_key ausente"))?;
-
-    let enc_key_raw = BASE64_STANDARD.decode(enc_key_b64.trim())?;
-    let dpapi_payload = enc_key_raw
-        .strip_prefix(b"DPAPI")
-        .ok_or_else(|| anyhow!("Prefixo DPAPI ausente na chave mestre"))?;
-    let master_key = dpapi_unprotect(dpapi_payload)?;
-    if master_key.len() != 32 {
-        return Err(anyhow!("Tamanho inesperado da chave mestre OSCrypt"));
-    }
-
-    let nonce = &raw[3..15];
-    let ciphertext_and_tag = &raw[15..];
-    if ciphertext_and_tag.len() < 16 {
-        return Err(anyhow!("Payload v10 truncado"));
-    }
-    let split = ciphertext_and_tag.len() - 16;
-    let mut buf = Zeroizing::new(ciphertext_and_tag[..split].to_vec());
-    let tag_bytes = &ciphertext_and_tag[split..];
-
-    let cipher = Aes256Gcm::new_from_slice(&master_key)
-        .map_err(|e| anyhow!("Chave AES inválida: {e}"))?;
-    cipher
-        .decrypt_in_place_detached(
-            Nonce::from_slice(nonce),
-            b"",
-            &mut buf,
-            Tag::from_slice(tag_bytes),
-        )
-        .map_err(|_| anyhow!("Falha ao autenticar/descriptografar blob v10"))?;
-
-    let text = String::from_utf8(buf.to_vec())?;
-    Ok(Zeroizing::new(text))
 }
 
 fn legacy_fallback_decrypt(cipher_text: &str) -> Result<Zeroizing<String>> {
@@ -290,7 +230,6 @@ fn dpapi_unprotect(cipher: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 
         let slice = std::slice::from_raw_parts_mut(data_out.pbData, data_out.cbData as usize);
         let vec = Zeroizing::new(slice.to_vec());
-        // Zera o buffer nativo antes de liberar
         slice.fill(0);
         let _ = LocalFree(Some(HLOCAL(data_out.pbData as *mut core::ffi::c_void)));
         Ok(vec)
