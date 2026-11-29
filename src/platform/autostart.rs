@@ -9,6 +9,7 @@ use windows::core::w;
 const RUN_SUBKEY: windows::core::PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const VALUE_NAME: windows::core::PCWSTR = w!("Windows RDP Manager");
+const LEGACY_VALUE_NAME: windows::core::PCWSTR = w!("electron.app.Windows RDP Manager");
 
 /// Configura ou remove a inicialização automática com o Windows (`--hidden`).
 pub fn set_start_with_windows(enabled: bool) -> Result<()> {
@@ -18,6 +19,7 @@ pub fn set_start_with_windows(enabled: bool) -> Result<()> {
             .ok()
             .context("Falha ao abrir chave Run do registro")?;
     }
+    let _ = unsafe { RegDeleteValueW(hkey, LEGACY_VALUE_NAME) };
 
     let result = if enabled {
         let exe = std::env::current_exe().context("Não foi possível localizar executável atual")?;

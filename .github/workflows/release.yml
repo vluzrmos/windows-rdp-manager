@@ -43,7 +43,7 @@ jobs:
       - name: Build release binaries
         run: cargo build --release
 
-      - name: Determine Release Tag & Package ZIP
+      - name: Determine Release Tag, Build Installer & Package Portable ZIP
         id: release_pkg
         shell: pwsh
         run: |
@@ -65,21 +65,61 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
           $buildNumber = "${{ github.run_number }}"
+          if ([string]::IsNullOrWhiteSpace($buildNumber)) {
+            $buildNumber = "0"
+          }
+
           New-Item -ItemType Directory -Force -Path release | Out-Null
+
+          function Find-Iscc {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($candidate in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $candidate) { return $candidate }
+            }
+            return $null
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Error "ISCC.exe (Inno Setup 6) não encontrado."
+            exit 1
+          }
+
+          $baseName = "Windows-RDP-Manager-v${version}-build${buildNumber}-win-x64"
+          & $iscc "/DMyAppVersion=$version" "/DMyBuildNumber=$buildNumber" "/DMyOutputBaseFilename=$baseName" "build/installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $staging = "release/Windows-RDP-Manager"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
-          Copy-Item "target/release/windows-rdp-manager.exe" "$staging/windows-rdp-manager.exe"
+          Copy-Item "target/release/windows-rdp-manager.exe" "$staging/Windows RDP Manager.exe"
           Copy-Item "target/release/RdpHost.exe" "$staging/RdpHost.exe"
 
-          $zipPath = "release/Windows-RDP-Manager-v${version}-build${buildNumber}-win-x64.zip"
+          $zipPath = "release/${baseName}-portable.zip"
           Compress-Archive -Path "$staging/*" -DestinationPath $zipPath -Force
           Remove-Item $staging -Recurse -Force
+
+          foreach ($artifact in @("release/${baseName}.exe", $zipPath)) {
+            if (-not (Test-Path $artifact)) {
+              Write-Error "Artefato esperado não encontrado: $artifact"
+              exit 1
+            }
+          }
 
       - name: Create GitHub Release and Upload Artifacts
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release_pkg.outputs.tag }}
           files: |
+            release/*.exe
             release/*.zip
           generate_release_notes: true
           draft: false

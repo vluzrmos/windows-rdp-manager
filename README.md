@@ -62,6 +62,8 @@ Os executáveis gerados ficam em `target/release/`:
 - `target/release/windows-rdp-manager.exe`
 - `target/release/RdpHost.exe` (deve permanecer ao lado de `windows-rdp-manager.exe` para o modo Cliente Embutido)
 
+As releases publicadas no GitHub Actions incluem o instalador/atualizador one-click `.exe` (Inno Setup em `build/installer.iss`, que atualiza versões instaladas no sistema e migra instalações antigas da v1) e o pacote `-portable.zip`.
+
 ---
 
 ## 🧪 Servidor RDP de Teste (RDPTest)
