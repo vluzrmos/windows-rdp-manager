@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag name for the release (e.g. v1.0.0 - leave empty to use package.json version)'
+        description: 'Tag name for the release (e.g. v1.3.0 - leave empty to use Cargo.toml version)'
         required: false
         type: string
       prerelease:
@@ -31,37 +31,55 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
 
-      - name: Determine Release Tag
-        id: release_tag
-        shell: bash
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binaries
+        run: cargo build --release
+
+      - name: Determine Release Tag & Package ZIP
+        id: release_pkg
+        shell: pwsh
         run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            echo "tag=${{ github.event.inputs.tag_name }}" >> $GITHUB_OUTPUT
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
-          else
-            VERSION=$(node -p "require('./package.json').version")
-            echo "tag=v${VERSION}" >> $GITHUB_OUTPUT
-          fi
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $version = $matches[1]
+          } else {
+            $version = "0.0.0"
+          }
 
-      - name: Build Executable and ZIP Package
-        run: npm run dist
+          $tagInput = "${{ github.event.inputs.tag_name }}"
+          if ($tagInput) {
+            $tag = $tagInput
+          } elseif ("${{ github.ref }}" -like "refs/tags/*") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "v$version"
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+          $buildNumber = "${{ github.run_number }}"
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          $staging = "release/Windows-RDP-Manager"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item "target/release/windows-rdp-manager.exe" "$staging/windows-rdp-manager.exe"
+          Copy-Item "target/release/RdpHost.exe" "$staging/RdpHost.exe"
+
+          $zipPath = "release/Windows-RDP-Manager-v${version}-build${buildNumber}-win-x64.zip"
+          Compress-Archive -Path "$staging/*" -DestinationPath $zipPath -Force
+          Remove-Item $staging -Recurse -Force
 
       - name: Create GitHub Release and Upload Artifacts
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release_tag.outputs.tag }}
+          tag_name: ${{ steps.release_pkg.outputs.tag }}
           files: |
-            release/*.exe
             release/*.zip
           generate_release_notes: true
           draft: false

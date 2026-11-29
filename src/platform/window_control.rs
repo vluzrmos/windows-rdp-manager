@@ -1,0 +1,100 @@
+use gpui_kit::Window;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsZoomed,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+};
+use windows::core::{PCWSTR, w};
+
+pub const APP_USER_MODEL_ID: &str = "br.com.vluzrmos.windowsrdpmanager";
+pub const REPOSITORY_URL: &str = "https://github.com/vluzrmos/windows-rdp-manager";
+
+pub fn set_app_user_model_id() {
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("br.com.vluzrmos.windowsrdpmanager"));
+    }
+}
+
+pub fn hwnd_from_window(window: &Window) -> Option<isize> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    }
+}
+
+pub fn hide_window(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+pub fn show_and_focus_window(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let fg = GetForegroundWindow();
+        let fg_thread = if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let cur_thread = GetCurrentThreadId();
+        let attached = if fg_thread != 0 && fg_thread != cur_thread {
+            AttachThreadInput(cur_thread, fg_thread, true).as_bool()
+        } else {
+            false
+        };
+
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+
+        if attached {
+            let _ = AttachThreadInput(cur_thread, fg_thread, false);
+        }
+    }
+}
+
+pub fn is_window_maximized(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+/// Abre apenas URLs pertencentes ao repositório oficial do projeto no navegador padrão.
+pub fn open_external_url(url: &str) {
+    let allowed = url == REPOSITORY_URL
+        || url.starts_with("https://github.com/vluzrmos/windows-rdp-manager/");
+    if !allowed {
+        return;
+    }
+
+    let wide_url: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide_url.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}

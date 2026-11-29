@@ -1,0 +1,324 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::models::{AppSettings, ExportData, LaunchMode, RdpConnection};
+use crate::services::crypto;
+
+pub struct StorageService {
+    data_dir: PathBuf,
+    io_lock: Mutex<()>,
+}
+
+impl StorageService {
+    pub fn default_user_data() -> Self {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("windows-rdp-manager");
+        Self::with_dir(base)
+    }
+
+    pub fn with_dir(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            io_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn ensure_dir(&self) -> Result<()> {
+        if !self.data_dir.exists() {
+            fs::create_dir_all(&self.data_dir)?;
+        }
+        Ok(())
+    }
+
+    fn connections_file(&self) -> PathBuf {
+        self.data_dir.join("connections.json")
+    }
+
+    fn settings_file(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    fn write_atomic(&self, path: &Path, content: &str) -> Result<()> {
+        self.ensure_dir()?;
+        let tmp_name = format!(
+            "{}.{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("data"),
+            Uuid::new_v4()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        fs::write(&tmp_path, content.as_bytes())
+            .with_context(|| format!("Erro ao gravar arquivo temporário {}", tmp_path.display()))?;
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err).with_context(|| format!("Erro ao atualizar {}", path.display()));
+        }
+        Ok(())
+    }
+
+    fn read_raw_connections(&self) -> Vec<RdpConnection> {
+        let file = self.connections_file();
+        if !file.exists() {
+            return Vec::new();
+        }
+        match fs::read_to_string(&file) {
+            Ok(data) => serde_json::from_str::<Vec<RdpConnection>>(&data).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn write_raw_connections(&self, connections: &[RdpConnection]) -> Result<()> {
+        let json = serde_json::to_string_pretty(connections)?;
+        self.write_atomic(&self.connections_file(), &json)
+    }
+
+    /// Retorna todas as conexões cadastradas sem senha em texto plano (apenas `has_password`).
+    pub fn get_connections(&self) -> Vec<RdpConnection> {
+        let _guard = self.io_lock.lock().unwrap();
+        self.read_raw_connections()
+            .into_iter()
+            .map(|mut c| {
+                c.has_password = Some(
+                    c.encrypted_password
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty()),
+                );
+                c.password = None;
+                c
+            })
+            .collect()
+    }
+
+    /// Salva ou atualiza uma conexão criptografando eventual senha informada em texto plano via DPAPI.
+    pub fn save_connection(&self, mut connection: RdpConnection) -> Result<RdpConnection> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut connections = self.read_raw_connections();
+
+        let now = now_ms();
+        if connection.id.trim().is_empty() {
+            connection.id = Uuid::new_v4().to_string();
+        }
+
+        let existing_idx = connections.iter().position(|c| c.id == connection.id);
+        let existing_enc = existing_idx.and_then(|i| connections[i].encrypted_password.clone());
+
+        let encrypted_password = match connection.password.take() {
+            Some(plain) if !plain.is_empty() => Some(crypto::encrypt_dpapi(&plain)?),
+            Some(_) => None, // explicitamente limpa
+            None => connection.encrypted_password.take().or(existing_enc),
+        };
+
+        connection.encrypted_password = encrypted_password;
+        connection.has_password = Some(
+            connection
+                .encrypted_password
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+        );
+        connection.updated_at = now;
+        if connection.created_at == 0 {
+            connection.created_at = existing_idx
+                .map(|i| connections[i].created_at)
+                .filter(|&ts| ts > 0)
+                .unwrap_or(now);
+        }
+
+        if let Some(idx) = existing_idx {
+            connections[idx] = connection.clone();
+        } else {
+            connections.push(connection.clone());
+        }
+
+        self.write_raw_connections(&connections)?;
+        Ok(connection)
+    }
+
+    pub fn delete_connection(&self, id: &str) -> Result<bool> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut connections = self.read_raw_connections();
+        let initial_len = connections.len();
+        connections.retain(|c| c.id != id);
+        if connections.len() != initial_len {
+            self.write_raw_connections(&connections)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Descriptografa a senha de uma conexão específica (para revelar ou conectar).
+    /// Migra automaticamente senhas no formato antigo `fallback:` para DPAPI.
+    pub fn get_decrypted_password(&self, id: &str) -> Result<Zeroizing<String>> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut connections = self.read_raw_connections();
+        let Some(conn) = connections.iter_mut().find(|c| c.id == id) else {
+            return Ok(Zeroizing::new(String::new()));
+        };
+        let Some(enc) = conn.encrypted_password.as_deref() else {
+            return Ok(Zeroizing::new(String::new()));
+        };
+        if enc.is_empty() {
+            return Ok(Zeroizing::new(String::new()));
+        }
+
+        let password = crypto::decrypt_dpapi(enc, Some(&self.data_dir))?;
+        if !password.is_empty()
+            && enc.starts_with("fallback:")
+            && let Ok(re_encrypted) = crypto::encrypt_dpapi(&password)
+        {
+            conn.encrypted_password = Some(re_encrypted);
+            let _ = self.write_raw_connections(&connections);
+        }
+        Ok(password)
+    }
+
+    pub fn update_last_connected(&self, id: &str) -> Result<()> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut connections = self.read_raw_connections();
+        if let Some(conn) = connections.iter_mut().find(|c| c.id == id) {
+            conn.last_connected_at = Some(now_ms());
+            self.write_raw_connections(&connections)?;
+        }
+        Ok(())
+    }
+
+    pub fn export_connections(&self, master_password: &str) -> Result<String> {
+        let _guard = self.io_lock.lock().unwrap();
+        let connections = self.read_raw_connections();
+
+        let mut plain_connections = Vec::with_capacity(connections.len());
+        for mut c in connections {
+            let plain = match c.encrypted_password.as_deref() {
+                Some(enc) if !enc.is_empty() => {
+                    let dec = crypto::decrypt_dpapi(enc, Some(&self.data_dir))
+                        .unwrap_or_else(|_| Zeroizing::new(String::new()));
+                    if dec.is_empty() {
+                        None
+                    } else {
+                        Some((*dec).clone())
+                    }
+                }
+                _ => None,
+            };
+            c.password = plain;
+            c.encrypted_password = None;
+            plain_connections.push(c);
+        }
+
+        let payload = ExportData {
+            version: "1.0.0".to_string(),
+            exported_at: now_ms(),
+            connections: plain_connections,
+        };
+
+        crypto::export_with_password(&payload, master_password)
+    }
+
+    pub fn import_connections(&self, payload: &str, master_password: &str) -> Result<usize> {
+        let data: ExportData = crypto::import_with_password(payload, master_password)?;
+        let _guard = self.io_lock.lock().unwrap();
+        let mut current = self.read_raw_connections();
+        let mut imported_count = 0usize;
+        let now = now_ms();
+
+        for mut item in data.connections {
+            if item.host.trim().is_empty() || has_control_chars(&item.host) {
+                continue;
+            }
+            if !is_safe_id(&item.id) {
+                item.id = Uuid::new_v4().to_string();
+            }
+
+            let encrypted_password = match item.password.take() {
+                Some(plain) if !plain.is_empty() => Some(crypto::encrypt_dpapi(&plain)?),
+                _ => None,
+            };
+
+            item.encrypted_password = encrypted_password;
+            item.has_password = Some(
+                item.encrypted_password
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty()),
+            );
+            item.updated_at = now;
+            if item.created_at == 0 {
+                item.created_at = now;
+            }
+
+            if let Some(idx) = current.iter().position(|c| c.id == item.id) {
+                current[idx] = item;
+            } else {
+                current.push(item);
+            }
+            imported_count += 1;
+        }
+
+        self.write_raw_connections(&current)?;
+        Ok(imported_count)
+    }
+
+    pub fn get_settings(&self) -> AppSettings {
+        let _guard = self.io_lock.lock().unwrap();
+        let file = self.settings_file();
+        if !file.exists() {
+            return AppSettings::default();
+        }
+        let Ok(raw) = fs::read_to_string(&file) else {
+            return AppSettings::default();
+        };
+        let Ok(mut saved) = serde_json::from_str::<AppSettings>(&raw) else {
+            return AppSettings::default();
+        };
+
+        // Migração: o cliente embutido passou a ser o modo padrão (versão 2)
+        if saved.launch_mode_version.unwrap_or(1) < 2 {
+            saved.default_launch_mode = LaunchMode::Embedded;
+        }
+        saved.launch_mode_version = Some(2);
+        saved
+    }
+
+    pub fn save_settings(&self, mut settings: AppSettings) -> Result<AppSettings> {
+        let _guard = self.io_lock.lock().unwrap();
+        settings.launch_mode_version = Some(2);
+        let json = serde_json::to_string_pretty(&settings)?;
+        self.write_atomic(&self.settings_file(), &json)?;
+        Ok(settings)
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn has_control_chars(s: &str) -> bool {
+    s.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f)
+}
+
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+#[allow(dead_code)]
+fn _ensure_not_empty_err() -> anyhow::Error {
+    anyhow!("Erro de armazenamento")
+}

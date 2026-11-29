@@ -1,0 +1,94 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::sync::Arc;
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
+
+use windows_rdp_manager::platform::single_instance::{CliArgs, try_acquire_or_forward};
+use windows_rdp_manager::platform::tray::TrayController;
+use windows_rdp_manager::platform::{AppEvent, window_control};
+use windows_rdp_manager::services::rdp::RdpManager;
+use windows_rdp_manager::services::storage::StorageService;
+use windows_rdp_manager::ui::actions::bind_keys;
+use windows_rdp_manager::ui::app::RdpManagerApp;
+use windows_rdp_manager::ui::theme::apply_dark_theme;
+
+fn main() {
+    window_control::set_app_user_model_id();
+
+    let cli = CliArgs::from_env();
+    let (event_tx, event_rx) = async_channel::unbounded::<AppEvent>();
+
+    let Some(_instance_guard) = try_acquire_or_forward(&cli, event_tx.clone()) else {
+        return;
+    };
+
+    let storage = Arc::new(StorageService::default_user_data());
+    let rdp = Arc::new(RdpManager::default());
+    let initial_connections = storage.get_connections();
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            apply_dark_theme(cx);
+            bind_keys(cx);
+
+            let tray = TrayController::new(event_tx.clone(), &initial_connections).ok();
+
+            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(900.), px(600.))),
+                show: !cli.hidden,
+                focus: !cli.hidden,
+                ..TitleBar::window_options()
+            };
+
+            let storage_win = Arc::clone(&storage);
+            let rdp_win = Arc::clone(&rdp);
+            let cli_win = cli.clone();
+
+            let (_window_handle, app_entity) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    RdpManagerApp::new(
+                        storage_win,
+                        rdp_win,
+                        tray,
+                        event_rx,
+                        cli_win,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("Falha ao abrir janela principal");
+
+            let app_for_close = app_entity.clone();
+            let _ = _window_handle.update(cx, |_, window, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
+                    let should_close = app_for_close.update(cx, |app, _| {
+                        if app.settings.minimize_to_tray
+                            && app.settings.close_to_tray
+                            && !app.is_quitting
+                        {
+                            if let Some(hwnd) = window_control::hwnd_from_window(window) {
+                                window_control::hide_window(hwnd);
+                            }
+                            false
+                        } else {
+                            app.is_quitting = true;
+                            app.tray.take();
+                            true
+                        }
+                    });
+                    if should_close {
+                        cx.quit();
+                    }
+                    should_close
+                });
+            });
+        });
+}

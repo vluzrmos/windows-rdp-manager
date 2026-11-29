@@ -1,0 +1,20 @@
+pub mod autostart;
+pub mod jump_list;
+pub mod single_instance;
+pub mod tray;
+pub mod window_control;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavigateTarget {
+    Settings,
+    Connections,
+    NewConnection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppEvent {
+    ShowMainWindow,
+    ConnectById(String),
+    Navigate(NavigateTarget),
+    Quit,
+}
