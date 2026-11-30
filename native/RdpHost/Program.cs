@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Vagner Luz do Carmo")]
 [assembly: AssemblyProduct("Windows RDP Manager")]
 [assembly: AssemblyCopyright("Copyright (c) 2025-2026 Vagner Luz do Carmo (MIT)")]
-[assembly: AssemblyVersion("1.4.2.0")]
-[assembly: AssemblyFileVersion("1.4.2.0")]
+[assembly: AssemblyVersion("1.4.3.0")]
+[assembly: AssemblyFileVersion("1.4.3.0")]
 
 namespace RdpManager.Host
 {
