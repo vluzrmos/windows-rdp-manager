@@ -5,7 +5,7 @@
   #define MyBuildNumber "0"
 #endif
 #ifndef MyOutputBaseFilename
-  #define MyOutputBaseFilename "Windows-RDP-Manager-v" + MyAppVersion + "-build" + MyBuildNumber + "-win-x64"
+  #define MyOutputBaseFilename "Windows-RDP-Manager-v" + MyAppVersion + "-build" + MyBuildNumber + "-win-x64-setup"
 #endif
 
 #define MyAppName "Windows RDP Manager"

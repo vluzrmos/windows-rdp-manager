@@ -64,7 +64,7 @@ jobs:
             cargo build --release --locked
           }
 
-      - name: Determine Release Tag, Build Installer & Package Portable ZIP
+      - name: Determine Release Tag, Build Installer & Prepare Standalone EXE
         id: release_pkg
         shell: pwsh
         run: |
@@ -116,18 +116,14 @@ jobs:
           }
 
           $baseName = "Windows-RDP-Manager-v${version}-build${buildNumber}-win-x64"
-          & $iscc "/DMyAppVersion=$version" "/DMyBuildNumber=$buildNumber" "/DMyOutputBaseFilename=$baseName" "build/installer.iss"
+          $setupName = "${baseName}-setup"
+          & $iscc "/DMyAppVersion=$version" "/DMyBuildNumber=$buildNumber" "/DMyOutputBaseFilename=$setupName" "build/installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $staging = "release/Windows-RDP-Manager"
-          New-Item -ItemType Directory -Force -Path $staging | Out-Null
-          Copy-Item "target/release/windows-rdp-manager.exe" "$staging/Windows RDP Manager.exe"
+          $standalonePath = "release/${baseName}.exe"
+          Copy-Item "target/release/windows-rdp-manager.exe" $standalonePath -Force
 
-          $zipPath = "release/${baseName}-portable.zip"
-          Compress-Archive -Path "$staging/*" -DestinationPath $zipPath -Force
-          Remove-Item $staging -Recurse -Force
-
-          foreach ($artifact in @("release/${baseName}.exe", $zipPath)) {
+          foreach ($artifact in @("release/${setupName}.exe", $standalonePath)) {
             if (-not (Test-Path $artifact)) {
               Write-Error "Artefato esperado não encontrado: $artifact"
               exit 1
@@ -140,7 +136,6 @@ jobs:
           tag_name: ${{ steps.release_pkg.outputs.tag }}
           files: |
             release/*.exe
-            release/*.zip
           generate_release_notes: true
           draft: false
           prerelease: ${{ github.event.inputs.prerelease || false }}
