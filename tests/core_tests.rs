@@ -237,49 +237,45 @@ fn backup_aes_gcm_roundtrip_and_node_interop() {
     let master_pass = "MinhaSenhaMestraForte2025";
 
     let rust_payload = crypto::export_with_password(&secret_data, master_pass).unwrap();
+    assert!(rust_payload.contains(r#""version":"2.0""#));
+    assert!(rust_payload.contains(r#""algorithm":"argon2id""#));
     let rust_decoded: Dummy = crypto::import_with_password(&rust_payload, master_pass).unwrap();
     assert_eq!(rust_decoded, secret_data);
 
     // Senha errada deve falhar
     assert!(crypto::import_with_password::<Dummy>(&rust_payload, "Errada123").is_err());
 
-    // Interoperabilidade real com Node.js (mesmo algoritmo de electron/services/cryptoService.ts)
+    // Parâmetros Argon2id abusivos em arquivo malicioso devem ser rejeitados
+    let malicious_v2 = rust_payload.replace(r#""m_cost":65536"#, r#""m_cost":999999999"#);
+    assert!(crypto::import_with_password::<Dummy>(&malicious_v2, master_pass).is_err());
+
+    // Retrocompatibilidade com backups legados v1.0 (PBKDF2-SHA256 + AES-256-GCM do Electron/v1)
     if let Ok(output) = Command::new("node")
         .arg("-e")
         .arg(
             r#"
 const crypto = require('crypto');
-const payload = JSON.parse(process.argv[1]);
-const pass = process.argv[2];
-const key = crypto.pbkdf2Sync(pass, Buffer.from(payload.salt, 'hex'), 100000, 32, 'sha256');
-const dec = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'hex'));
-dec.setAuthTag(Buffer.from(payload.tag, 'hex'));
-const plain = dec.update(payload.data, 'hex', 'utf8') + dec.final('utf8');
-const parsed = JSON.parse(plain);
-if (parsed.password !== 'SuperSecretPassword!@#123') process.exit(2);
-
-// Agora cifra no Node para o Rust descriptografar
+const pass = process.argv[1];
 const salt = crypto.randomBytes(16);
 const iv = crypto.randomBytes(12);
-const key2 = crypto.pbkdf2Sync(pass, salt, 100000, 32, 'sha256');
-const cipher = crypto.createCipheriv('aes-256-gcm', key2, iv);
+const key = crypto.pbkdf2Sync(pass, salt, 100000, 32, 'sha256');
+const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
 let enc = cipher.update(JSON.stringify({ server: 'node-01', password: 'NodePassword!99' }), 'utf8', 'hex');
 enc += cipher.final('hex');
 console.log(JSON.stringify({ salt: salt.toString('hex'), iv: iv.toString('hex'), tag: cipher.getAuthTag().toString('hex'), data: enc, version: '1.0' }));
 "#,
         )
-        .arg(&rust_payload)
         .arg(master_pass)
         .output()
     {
         assert!(
             output.status.success(),
-            "Node.js falhou ao validar backup do Rust: {}",
+            "Node.js falhou ao gerar backup v1.0: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let node_payload = String::from_utf8(output.stdout).unwrap();
         let from_node: Dummy = crypto::import_with_password(node_payload.trim(), master_pass)
-            .expect("Rust deve descriptografar backup gerado pelo Node/Electron");
+            .expect("Rust deve descriptografar backup legado v1.0 gerado pelo Node/Electron");
         assert_eq!(from_node.server, "node-01");
         assert_eq!(from_node.password, "NodePassword!99");
     }

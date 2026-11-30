@@ -1,6 +1,7 @@
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag};
 use anyhow::{Context, Result, anyhow};
+use argon2::{Algorithm, Argon2, Params as Argon2Params, Version as Argon2Version};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use pbkdf2::pbkdf2_hmac;
@@ -17,6 +18,25 @@ use zeroize::Zeroizing;
 
 const PBKDF2_ITERATIONS: u32 = 100_000;
 
+/// Parâmetros Argon2id (padrão OWASP) para backups v2.0.
+const ARGON2_M_COST_KIB: u32 = 65_536; // 64 MiB
+const ARGON2_T_COST: u32 = 3;
+const ARGON2_P_COST: u32 = 4;
+
+/// Limites defensivos ao importar backups v2.0 (evita DoS por parâmetros abusivos).
+const ARGON2_MIN_M_COST_KIB: u32 = 8;
+const ARGON2_MAX_M_COST_KIB: u32 = 524_288; // 512 MiB
+const ARGON2_MAX_T_COST: u32 = 32;
+const ARGON2_MAX_P_COST: u32 = 16;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BackupKdfParams {
+    algorithm: String,
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct BackupEnvelope {
     salt: String,
@@ -24,6 +44,8 @@ struct BackupEnvelope {
     tag: String,
     data: String,
     version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kdf: Option<BackupKdfParams>,
 }
 
 /// Criptografa uma string usando a Windows DPAPI (`CryptProtectData`).
@@ -107,7 +129,7 @@ fn legacy_fallback_decrypt(cipher_text: &str) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(text))
 }
 
-/// Criptografa dados para exportação protegida por senha mestra (AES-256-GCM + PBKDF2-SHA256).
+/// Criptografa dados para exportação protegida por senha mestra (v2.0: Argon2id + AES-256-GCM).
 pub fn export_with_password<T: Serialize>(data: &T, master_password: &str) -> Result<String> {
     let mut salt = [0u8; 16];
     let mut iv = [0u8; 12];
@@ -115,13 +137,14 @@ pub fn export_with_password<T: Serialize>(data: &T, master_password: &str) -> Re
     rng.fill_bytes(&mut salt);
     rng.fill_bytes(&mut iv);
 
-    let mut key = Zeroizing::new([0u8; 32]);
-    pbkdf2_hmac::<Sha256>(
-        master_password.as_bytes(),
-        &salt,
-        PBKDF2_ITERATIONS,
-        &mut *key,
-    );
+    let kdf_params = BackupKdfParams {
+        algorithm: "argon2id".to_string(),
+        m_cost: ARGON2_M_COST_KIB,
+        t_cost: ARGON2_T_COST,
+        p_cost: ARGON2_P_COST,
+    };
+
+    let key = derive_argon2id_key(master_password, &salt, &kdf_params)?;
 
     let json_bytes = Zeroizing::new(serde_json::to_vec(data)?);
     let mut buffer = Zeroizing::new(json_bytes.to_vec());
@@ -137,13 +160,15 @@ pub fn export_with_password<T: Serialize>(data: &T, master_password: &str) -> Re
         iv: hex::encode(iv),
         tag: hex::encode(tag),
         data: hex::encode(&*buffer),
-        version: "1.0".to_string(),
+        version: "2.0".to_string(),
+        kdf: Some(kdf_params),
     };
 
     Ok(serde_json::to_string(&envelope)?)
 }
 
 /// Descriptografa arquivo de backup importado com senha mestra.
+/// Suporta v2.0 (Argon2id + AES-256-GCM) e v1.0 legado (PBKDF2-SHA256 + AES-256-GCM).
 pub fn import_with_password<T: DeserializeOwned>(payload: &str, master_password: &str) -> Result<T> {
     let parsed: BackupEnvelope =
         serde_json::from_str(payload).context("Arquivo de backup inválido")?;
@@ -159,13 +184,28 @@ pub fn import_with_password<T: DeserializeOwned>(payload: &str, master_password:
         return Err(anyhow!("Cabeçalho criptográfico inválido no backup"));
     }
 
-    let mut key = Zeroizing::new([0u8; 32]);
-    pbkdf2_hmac::<Sha256>(
-        master_password.as_bytes(),
-        &salt,
-        PBKDF2_ITERATIONS,
-        &mut *key,
-    );
+    let key = match parsed.version.trim() {
+        "2.0" => {
+            let kdf = parsed
+                .kdf
+                .as_ref()
+                .ok_or_else(|| anyhow!("Parâmetros KDF ausentes no backup v2.0"))?;
+            derive_argon2id_key(master_password, &salt, kdf)?
+        }
+        "1.0" => {
+            let mut key = Zeroizing::new([0u8; 32]);
+            pbkdf2_hmac::<Sha256>(
+                master_password.as_bytes(),
+                &salt,
+                PBKDF2_ITERATIONS,
+                &mut *key,
+            );
+            key
+        }
+        other => {
+            return Err(anyhow!("Versão de backup não suportada: {other}"));
+        }
+    };
 
     let cipher = Aes256Gcm::new_from_slice(&*key)
         .map_err(|e| anyhow!("Erro ao inicializar AES-256-GCM: {e}"))?;
@@ -181,6 +221,32 @@ pub fn import_with_password<T: DeserializeOwned>(payload: &str, master_password:
     let result: T = serde_json::from_slice(&buffer)
         .context("Conteúdo descriptografado do backup não é válido")?;
     Ok(result)
+}
+
+fn derive_argon2id_key(
+    master_password: &str,
+    salt: &[u8],
+    kdf: &BackupKdfParams,
+) -> Result<Zeroizing<[u8; 32]>> {
+    if !kdf.algorithm.eq_ignore_ascii_case("argon2id") {
+        return Err(anyhow!("Algoritmo KDF não suportado: {}", kdf.algorithm));
+    }
+    if !(ARGON2_MIN_M_COST_KIB..=ARGON2_MAX_M_COST_KIB).contains(&kdf.m_cost)
+        || !(1..=ARGON2_MAX_T_COST).contains(&kdf.t_cost)
+        || !(1..=ARGON2_MAX_P_COST).contains(&kdf.p_cost)
+    {
+        return Err(anyhow!("Parâmetros Argon2id fora dos limites permitidos"));
+    }
+
+    let params = Argon2Params::new(kdf.m_cost, kdf.t_cost, kdf.p_cost, Some(32))
+        .map_err(|e| anyhow!("Parâmetros Argon2id inválidos: {e}"))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Argon2Version::V0x13, params);
+
+    let mut key = Zeroizing::new([0u8; 32]);
+    argon2
+        .hash_password_into(master_password.as_bytes(), salt, &mut *key)
+        .map_err(|e| anyhow!("Erro ao derivar chave Argon2id: {e}"))?;
+    Ok(key)
 }
 
 fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>> {

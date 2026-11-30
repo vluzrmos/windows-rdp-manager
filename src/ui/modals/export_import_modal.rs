@@ -86,7 +86,7 @@ pub fn render_export_import_modal(
         theme::BLUE_600,
         theme::BLUE_500,
         "Backup e Migração de Conexões",
-        Some("Exportação criptografada ponta a ponta com AES-256-GCM".to_string()),
+        Some("Exportação criptografada com Argon2id + AES-256-GCM".to_string()),
         None,
         cx.listener(|this, _, _, cx| {
             this.export_import_modal = None;
