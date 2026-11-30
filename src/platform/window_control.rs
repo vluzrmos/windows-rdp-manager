@@ -8,7 +8,8 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsZoomed,
-    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    SW_HIDE, SW_MAXIMIZE, SW_NORMAL, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, ShowWindowAsync,
 };
 use windows::core::{PCWSTR, w};
 
@@ -35,7 +36,7 @@ pub fn hide_window(hwnd_raw: isize) {
     }
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
     unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
     }
 }
 
@@ -81,8 +82,10 @@ pub fn is_window_maximized(hwnd_raw: isize) -> bool {
     unsafe { IsZoomed(hwnd).as_bool() }
 }
 
-/// Alterna corretamente entre maximizado e restaurado no Windows.
-/// (`window.zoom_window()` no GPUI chama apenas `SW_MAXIMIZE` e não restaura.)
+/// Alterna corretamente entre maximizado e restaurado no Windows de forma assíncrona.
+/// IMPORTANTE: deve usar `ShowWindowAsync` (nunca `ShowWindow` síncrono), pois o
+/// `ShowWindow` síncrono dispara `WM_SIZE` dentro do `on_click` do GPUI enquanto o
+/// estado da janela ainda está emprestado, fazendo o GPUI descartar o resize do viewport.
 pub fn toggle_maximize(hwnd_raw: isize) {
     if hwnd_raw == 0 {
         return;
@@ -90,11 +93,11 @@ pub fn toggle_maximize(hwnd_raw: isize) {
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
     unsafe {
         let cmd = if IsZoomed(hwnd).as_bool() {
-            SW_RESTORE
+            SW_NORMAL
         } else {
             SW_MAXIMIZE
         };
-        let _ = ShowWindow(hwnd, cmd);
+        let _ = ShowWindowAsync(hwnd, cmd);
     }
 }
 
