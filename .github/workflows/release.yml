@@ -34,11 +34,14 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # Restaura o cache aquecido pelo ci.yml no `main` (mesma shared-key).
+      # Não salva: caches criados em tags não são reaproveitados por outras tags.
+      # Os testes rodam no ci.yml a cada push no `main`.
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
-
-      - name: Run tests
-        run: cargo test
+        with:
+          shared-key: release
+          save-if: false
 
       - name: Build release binaries
         run: cargo build --release
