@@ -3,19 +3,18 @@ use std::process::Command;
 
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use scrypt::{Params as ScryptParams, scrypt};
 use tempfile::TempDir;
-use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
-use windows::core::PCWSTR;
 
 use windows_rdp_manager::models::{
-    AppSettings, DEFAULT_RDP_PORT, LaunchMode, RdpConnection, RdpDisplayConfig, RdpExperience,
-    RdpGateway, RdpLocalResources, ScreenMode,
+    AppSettings, AutoConnectMode, DEFAULT_RDP_PORT, RdpConnection, RdpDisplayConfig,
+    RdpExperience, RdpGateway, RdpLocalResources, ScreenMode,
 };
-use windows_rdp_manager::services::credentials::CredentialManager;
+use windows_rdp_manager::platform::keyboard_hook;
 use windows_rdp_manager::services::crypto;
+use windows_rdp_manager::services::ironrdp_session;
 use windows_rdp_manager::services::ping;
-use windows_rdp_manager::services::rdp::RdpManager;
 use windows_rdp_manager::services::storage::StorageService;
 use windows_rdp_manager::ui::app::{GROUP_ALL, GROUP_FAVORITES};
 use windows_rdp_manager::ui::connection_grid::filter_and_sort_connections;
@@ -68,25 +67,117 @@ fn sample_connection(id: &str, name: &str, host: &str) -> RdpConnection {
             username: Some("gwuser".to_string()),
             usage_method: 1,
         }),
-        launch_mode: None,
+        auto_connect: false,
+        auto_connect_mode: AutoConnectMode::default(),
     }
 }
 
 #[test]
-fn rdp_file_generation_and_sanitization() {
-    let mut conn = sample_connection("test-123", "Servidor Teste", "192.168.1.50");
-    // Injeta CR/LF malicioso para validar sanitização
-    conn.username = "Admin\r\nfull address:s:evil.com".to_string();
+fn auto_connect_mode_serde_defaults_and_roundtrip() {
+    for mode in [
+        AutoConnectMode::ProfileDefault,
+        AutoConnectMode::Tab,
+        AutoConnectMode::Fullscreen,
+        AutoConnectMode::Detached,
+    ] {
+        let mut conn = sample_connection("auto-1", "Auto Server", "10.0.0.5");
+        conn.auto_connect = true;
+        conn.auto_connect_mode = mode;
 
-    let content = RdpManager::build_rdp_content(&conn);
-    assert!(content.contains("full address:s:192.168.1.50\r\n"));
-    assert!(content.contains("screen mode id:i:2\r\n"));
-    assert!(content.contains("use multimon:i:1\r\n"));
-    assert!(content.contains("drivestoredirect:s:*\r\n"));
-    assert!(content.contains("administrative session:i:1\r\n"));
-    assert!(content.contains("gatewayhostname:s:gw.corp.local\r\n"));
-    assert!(content.contains("gatewayusername:s:gwuser\r\n"));
-    assert!(!content.contains("\nfull address:s:evil.com"));
+        let json = serde_json::to_string(&conn).unwrap();
+        let decoded: RdpConnection = serde_json::from_str(&json).unwrap();
+        assert!(decoded.auto_connect);
+        assert_eq!(decoded.auto_connect_mode, mode);
+    }
+
+    // Backwards compatibility with legacy JSON containing removed `launchMode` and lacking `autoConnect`
+    let mut legacy_value = serde_json::to_value(sample_connection("legacy-1", "Legacy", "10.0.0.9")).unwrap();
+    let obj = legacy_value.as_object_mut().unwrap();
+    obj.remove("autoConnect");
+    obj.remove("autoConnectMode");
+    obj.insert("launchMode".to_string(), serde_json::json!("direct"));
+
+    let decoded_legacy: RdpConnection = serde_json::from_value(legacy_value).unwrap();
+    assert!(!decoded_legacy.auto_connect);
+    assert_eq!(decoded_legacy.auto_connect_mode, AutoConnectMode::ProfileDefault);
+}
+
+#[test]
+fn ironrdp_desktop_size_and_config_mapping() {
+    let mut conn = sample_connection("iron-1", "Servidor IronRDP", "10.20.30.40");
+    conn.port = 13389;
+    conn.display.screen_mode = ScreenMode::Windowed;
+    conn.display.smart_sizing = false;
+
+    // Smart sizing off tracks viewport clamped to even numbers >= 320x200
+    assert_eq!(
+        ironrdp_session::resolve_initial_desktop_size(&conn, (1367, 769)),
+        (1366, 768)
+    );
+
+    // Custom dimensions apply when screen_mode == ScreenMode::Custom
+    conn.display.screen_mode = ScreenMode::Custom;
+    conn.display.width = Some(1441);
+    conn.display.height = Some(901);
+    assert_eq!(
+        ironrdp_session::resolve_initial_desktop_size(&conn, (1024, 700)),
+        (1440, 900)
+    );
+
+    // Fullscreen always adopts the active monitor/viewport dimensions
+    conn.display.screen_mode = ScreenMode::Fullscreen;
+    assert_eq!(
+        ironrdp_session::resolve_initial_desktop_size(&conn, (1920, 1080)),
+        (1920, 1080)
+    );
+
+    let config = ironrdp_session::build_ironrdp_config(&conn, "Secret#123", (1920, 1080)).unwrap();
+    assert_eq!(config.connector().desktop_size.width, 1920);
+    assert_eq!(config.connector().desktop_size.height, 1080);
+    assert!(config.connector().autologon);
+    assert_eq!(config.destination().name(), "10.20.30.40");
+    assert_eq!(config.destination().port(), 13389);
+}
+
+#[test]
+fn ironrdp_keystroke_translation() {
+    let down_a = ironrdp_session::keystroke_to_rdp_input("a", Some("a"), true);
+    assert!(matches!(
+        down_a.as_slice(),
+        [FastPathInputEvent::KeyboardEvent(_, 0x1E)]
+    ));
+
+    let enter = ironrdp_session::keystroke_to_rdp_input("enter", None, true);
+    assert!(matches!(
+        enter.as_slice(),
+        [FastPathInputEvent::KeyboardEvent(_, 0x1C)]
+    ));
+
+    let arrow_right = ironrdp_session::keystroke_to_rdp_input("right", None, true);
+    assert!(matches!(
+        arrow_right.as_slice(),
+        [FastPathInputEvent::KeyboardEvent(_, 0x4D)]
+    ));
+
+    let unicode = ironrdp_session::keystroke_to_rdp_input("unknown", Some("ç"), true);
+    assert!(matches!(
+        unicode.as_slice(),
+        [FastPathInputEvent::UnicodeKeyboardEvent(_, _)]
+    ));
+}
+
+#[test]
+fn keyboard_hook_scancode_translation() {
+    assert_eq!(keyboard_hook::translate_ll_key(0x5B, 0x5B, 1), Some((0x5B, true)));
+    assert_eq!(keyboard_hook::translate_ll_key(0x5C, 0x5C, 1), Some((0x5C, true)));
+    assert_eq!(keyboard_hook::translate_ll_key(0xA0, 0x2A, 0), Some((0x2A, false)));
+    assert_eq!(keyboard_hook::translate_ll_key(0xA1, 0x36, 1), Some((0x36, false)));
+    assert_eq!(keyboard_hook::translate_ll_key(0xA2, 0x1D, 0), Some((0x1D, false)));
+    assert_eq!(keyboard_hook::translate_ll_key(0xA3, 0x1D, 1), Some((0x1D, true)));
+    assert_eq!(keyboard_hook::translate_ll_key(0xA4, 0x38, 0), Some((0x38, false)));
+    assert_eq!(keyboard_hook::translate_ll_key(0xA5, 0x38, 1), Some((0x38, true)));
+    assert_eq!(keyboard_hook::translate_ll_key(0x2C, 0x37, 0), Some((0x37, true)));
+    assert_eq!(keyboard_hook::translate_ll_key(0x09, 0x0F, 0), Some((0x0F, false)));
 }
 
 #[test]
@@ -244,54 +335,15 @@ fn storage_service_crud_and_migrations() {
         "MinhaSenha123!"
     );
 
-    // 4. Settings migration (launchModeVersion < 2 forces Embedded)
-    let legacy_settings = r#"{"defaultLaunchMode":"direct","launchModeVersion":1}"#;
+    // 4. Legacy settings JSON with removed launchMode fields still deserializes cleanly
+    let legacy_settings = r#"{"defaultLaunchMode":"direct","launchModeVersion":1,"minimizeToTray":false}"#;
     std::fs::write(dir2.path().join("settings.json"), legacy_settings).unwrap();
     let migrated: AppSettings = storage2.get_settings();
-    assert_eq!(migrated.default_launch_mode, LaunchMode::Embedded);
-    assert_eq!(migrated.launch_mode_version, Some(2));
+    assert!(!migrated.minimize_to_tray);
 
     // 5. Delete
     assert!(storage.delete_connection("srv-1").unwrap());
     assert!(storage.get_connections().is_empty());
-}
-
-#[test]
-fn credential_manager_acquire_and_release_ref_counting() {
-    let creds = CredentialManager::new();
-    let target = "TERMSRV/rdp-manager-unit-test.invalid".to_string();
-    let targets = vec![target.clone()];
-
-    let acquired = creds
-        .acquire(&targets, "CORP\\tester", "PassTest!99")
-        .expect("CredWriteW deve gravar credencial temporária");
-    assert_eq!(acquired, targets);
-
-    // Segunda aquisição incrementa ref-count
-    creds
-        .acquire(&targets, "CORP\\tester", "PassTest!99")
-        .unwrap();
-
-    // Primeira liberação NÃO deve deletar ainda
-    creds.release(&targets);
-    assert!(cred_exists(&target));
-
-    // Segunda liberação DEVE deletar
-    creds.release(&targets);
-    assert!(!cred_exists(&target));
-}
-
-fn cred_exists(target: &str) -> bool {
-    let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
-    unsafe {
-        if CredReadW(PCWSTR(wide.as_ptr()), CRED_TYPE_GENERIC, None, &mut ptr).is_ok() {
-            CredFree(ptr as *const core::ffi::c_void);
-            true
-        } else {
-            false
-        }
-    }
 }
 
 #[test]
@@ -334,4 +386,142 @@ fn filter_and_sort_favorites_first_and_natural_order() {
     let filtered = filter_and_sort_connections(&all, "Infra", Some("lab"), "10.0.0.2");
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].id, "2");
+}
+
+#[test]
+#[ignore = "Requer container local rdp-test ativo em 127.0.0.1:13389 e env RDP_TEST_PASSWORD"]
+fn live_rdp_test_server_handshake_and_frames() {
+    use std::time::{Duration, Instant};
+    use windows_rdp_manager::services::ironrdp_session::SessionEvent;
+
+    let host = std::env::var("RDP_TEST_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port: u16 = std::env::var("RDP_TEST_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(13389);
+    let user = std::env::var("RDP_TEST_USER").unwrap_or_else(|_| "tester".to_string());
+    let password = std::env::var("RDP_TEST_PASSWORD")
+        .expect("Defina RDP_TEST_PASSWORD para rodar o teste live contra rdp-test");
+    let out_png = std::env::var("RDP_TEST_OUT_PNG").ok();
+
+    let mut conn = sample_connection("rdp-test-live", "RDP Test Live", &host);
+    conn.port = port;
+    conn.username = user;
+    conn.domain = None;
+    conn.gateway = None;
+    conn.display.screen_mode = ScreenMode::Windowed;
+    conn.display.smart_sizing = false;
+
+    let t0 = Instant::now();
+    let (handle, rx) =
+        ironrdp_session::spawn_session(&conn, &password, (1280, 720)).expect("spawn_session");
+
+    let mut frame_count = 0usize;
+    let mut first_frame_at: Option<Instant> = None;
+    let mut resize_sent_at: Option<Instant> = None;
+    let mut last_frame: Option<(Vec<u8>, u32, u32)> = None;
+    let mut observed_sizes: Vec<(u32, u32)> = Vec::new();
+    let mut failure: Option<String> = None;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(SessionEvent::Frame { bgra, width, height }) => {
+                frame_count += 1;
+                if first_frame_at.is_none() {
+                    let now = Instant::now();
+                    first_frame_at = Some(now);
+                    eprintln!(
+                        "[rdp-test] first frame in {} ms: {}x{}",
+                        now.duration_since(t0).as_millis(),
+                        width,
+                        height
+                    );
+                    handle.send_mouse_move(160, 120);
+                    let events =
+                        ironrdp_session::keystroke_to_rdp_input("l", Some("l"), true);
+                    handle.send_fastpath(events);
+                    let events_up =
+                        ironrdp_session::keystroke_to_rdp_input("l", Some("l"), false);
+                    handle.send_fastpath(events_up);
+                }
+                if observed_sizes.last().copied() != Some((width, height)) {
+                    observed_sizes.push((width, height));
+                    eprintln!("[rdp-test] frame size changed -> {}x{}", width, height);
+                }
+                last_frame = Some((bgra, width, height));
+            }
+            Ok(SessionEvent::Pointer(_)) => {}
+            Ok(SessionEvent::Disconnected(reason)) => {
+                failure = Some(reason);
+                break;
+            }
+            Err(async_channel::TryRecvError::Empty) => {
+                if let Some(first_at) = first_frame_at {
+                    if resize_sent_at.is_none() && first_at.elapsed() >= Duration::from_millis(1200)
+                    {
+                        eprintln!("[rdp-test] sending Display Control resize -> 1024x640");
+                        handle.send_resize(1024, 640, 100);
+                        resize_sent_at = Some(Instant::now());
+                    }
+                    if let Some(res_at) = resize_sent_at
+                        && res_at.elapsed() >= Duration::from_millis(2500)
+                    {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(async_channel::TryRecvError::Closed) => break,
+        }
+    }
+
+    handle.disconnect();
+    let disconnect_deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < disconnect_deadline {
+        if let Ok(SessionEvent::Disconnected(reason)) = rx.try_recv() {
+            eprintln!("[rdp-test] disconnected cleanly: {reason}");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    if let Some(reason) = failure {
+        panic!("Sessão IronRDP desconectou inesperadamente: {reason}");
+    }
+    assert!(
+        frame_count >= 1,
+        "Nenhum frame recebido do rdp-test em {}:{port}",
+        host
+    );
+
+    let (bgra, width, height) = last_frame.expect("deve ter pelo menos 1 frame");
+    let non_black = bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 8 || px[1] > 8 || px[2] > 8)
+        .count();
+    eprintln!(
+        "[rdp-test] total frames={frame_count}, final={}x{}, sizes={observed_sizes:?}, non_black_pixels={non_black}",
+        width, height
+    );
+    assert!(
+        non_black > 500,
+        "Frame capturado parece todo preto (non_black={non_black})"
+    );
+
+    if let Some(path) = out_png {
+        // Convert GPUI BGRA byte buffer back to RGBA before encoding PNG for inspection
+        let mut rgba = Vec::with_capacity(bgra.len());
+        for px in bgra.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        let img = image::RgbaImage::from_raw(width, height, rgba).expect("valid frame dimensions");
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        img.save(&path).expect("save PNG frame");
+        eprintln!("[rdp-test] saved frame PNG to {path}");
+    }
 }

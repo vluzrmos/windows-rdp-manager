@@ -101,7 +101,6 @@ jobs:
           $staging = "release/Windows-RDP-Manager"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           Copy-Item "target/release/windows-rdp-manager.exe" "$staging/Windows RDP Manager.exe"
-          Copy-Item "target/release/RdpHost.exe" "$staging/RdpHost.exe"
 
           $zipPath = "release/${baseName}-portable.zip"
           Compress-Archive -Path "$staging/*" -DestinationPath $zipPath -Force

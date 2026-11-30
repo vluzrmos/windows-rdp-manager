@@ -1,6 +1,9 @@
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -76,6 +79,27 @@ pub fn is_window_maximized(hwnd_raw: isize) -> bool {
     }
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
     unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+/// Retorna a resolução física `(largura, altura)` do monitor onde a janela está posicionada.
+pub fn current_monitor_size(hwnd_raw: isize) -> Option<(u16, u16)> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let w = (info.rcMonitor.right - info.rcMonitor.left).clamp(200, 8192) as u16;
+        let h = (info.rcMonitor.bottom - info.rcMonitor.top).clamp(200, 8192) as u16;
+        Some((w - (w % 2), h - (h % 2)))
+    }
 }
 
 /// Abre apenas URLs pertencentes ao repositório oficial do projeto no navegador padrão.

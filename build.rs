@@ -1,14 +1,11 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    println!("cargo:rerun-if-changed=native/RdpHost");
     println!("cargo:rerun-if-changed=build/icon.ico");
     println!("cargo:rerun-if-changed=.build-number");
     println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
@@ -17,7 +14,6 @@ fn main() {
     println!("cargo:rustc-env=APP_BUILD_NUMBER={}", build_number);
     println!("cargo:rustc-env=APP_BUILD_DATE={}", current_iso_utc());
 
-    compile_rdphost(&manifest_dir, &out_dir);
     embed_windows_resources(&manifest_dir, &build_number);
 }
 
@@ -62,78 +58,6 @@ fn current_iso_utc() -> String {
     let year = y + if m <= 2 { 1 } else { 0 };
 
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, m, d, hour, min, sec)
-}
-
-fn find_csc() -> PathBuf {
-    let windir = env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let candidates = [
-        Path::new(&windir)
-            .join("Microsoft.NET")
-            .join("Framework64")
-            .join("v4.0.30319")
-            .join("csc.exe"),
-        Path::new(&windir)
-            .join("Microsoft.NET")
-            .join("Framework")
-            .join("v4.0.30319")
-            .join("csc.exe"),
-    ];
-    candidates
-        .into_iter()
-        .find(|p| p.exists())
-        .expect("csc.exe do .NET Framework 4.x não encontrado")
-}
-
-fn compile_rdphost(manifest_dir: &Path, out_dir: &Path) {
-    let src_dir = manifest_dir.join("native").join("RdpHost");
-    let icon_path = manifest_dir.join("build").join("icon.ico");
-    let manifest_path = src_dir.join("app.manifest");
-    let out_exe = out_dir.join("RdpHost.exe");
-
-    let mut cs_files: Vec<PathBuf> = fs::read_dir(&src_dir)
-        .expect("Falha ao ler native/RdpHost")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("cs"))
-        .collect();
-    cs_files.sort();
-    assert!(!cs_files.is_empty(), "Nenhum arquivo .cs encontrado em native/RdpHost");
-
-    let csc = find_csc();
-    let mut cmd = Command::new(csc);
-    cmd.arg("/nologo")
-        .arg("/target:winexe")
-        .arg("/platform:x64")
-        .arg("/optimize+")
-        .arg(format!("/out:{}", out_exe.display()))
-        .arg(format!("/win32icon:{}", icon_path.display()))
-        .arg(format!("/win32manifest:{}", manifest_path.display()))
-        .arg("/r:System.dll")
-        .arg("/r:System.Core.dll")
-        .arg("/r:System.Drawing.dll")
-        .arg("/r:System.Windows.Forms.dll")
-        .arg("/r:System.Web.Extensions.dll")
-        .arg("/r:Microsoft.CSharp.dll");
-    for f in &cs_files {
-        cmd.arg(f);
-    }
-
-    let status = cmd.status().expect("Falha ao executar csc.exe");
-    assert!(status.success(), "Compilação de RdpHost.exe falhou");
-
-    // Copia RdpHost.exe para target/{profile}/RdpHost.exe (e target/{profile}/deps/)
-    if let Some(target_profile_dir) = out_dir
-        .ancestors()
-        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
-        .and_then(|p| p.parent())
-    {
-        let dest = target_profile_dir.join("RdpHost.exe");
-        fs::copy(&out_exe, &dest).expect("Falha ao copiar RdpHost.exe para target/{profile}");
-        let deps_dir = target_profile_dir.join("deps");
-        if deps_dir.exists() {
-            let _ = fs::copy(&out_exe, deps_dir.join("RdpHost.exe"));
-        }
-    }
 }
 
 fn embed_windows_resources(manifest_dir: &Path, build_number: &str) {

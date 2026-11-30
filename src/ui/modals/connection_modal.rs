@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use crate::models::{
-    ConnectionLaunchMode, DEFAULT_RDP_PORT, PingResult, RdpConnection, RdpDisplayConfig,
-    RdpExperience, RdpGateway, RdpLocalResources, ScreenMode,
+    AutoConnectMode, DEFAULT_RDP_PORT, PingResult, RdpConnection, RdpDisplayConfig, RdpExperience,
+    RdpGateway, RdpLocalResources, ScreenMode,
 };
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
@@ -74,7 +74,7 @@ pub struct ConnectionModalState {
     pub audio_mode: u8,
     pub audio_capture: bool,
 
-    // Experience & Gateway & LaunchMode
+    // Experience & Gateway & AutoConnect
     pub connection_type: u8,
     pub enable_wallpaper: bool,
     pub enable_font_smoothing: bool,
@@ -84,7 +84,8 @@ pub struct ConnectionModalState {
     pub enable_gateway: bool,
     pub gateway_hostname_input: Entity<InputState>,
     pub gateway_username_input: Entity<InputState>,
-    pub launch_mode: ConnectionLaunchMode,
+    pub auto_connect: bool,
+    pub auto_connect_mode: AutoConnectMode,
 }
 
 impl ConnectionModalState {
@@ -260,9 +261,10 @@ impl ConnectionModalState {
                 .is_some_and(|g| g.enabled),
             gateway_hostname_input,
             gateway_username_input,
-            launch_mode: initial
-                .and_then(|c| c.launch_mode)
-                .unwrap_or(ConnectionLaunchMode::Default),
+            auto_connect: initial.is_some_and(|c| c.auto_connect),
+            auto_connect_mode: initial
+                .map(|c| c.auto_connect_mode)
+                .unwrap_or(AutoConnectMode::ProfileDefault),
         }
     }
 
@@ -398,7 +400,8 @@ impl ConnectionModalState {
                 admin_console: self.admin_console,
             },
             gateway,
-            launch_mode: Some(self.launch_mode),
+            auto_connect: self.auto_connect,
+            auto_connect_mode: self.auto_connect_mode,
         })
     }
 }
@@ -1282,32 +1285,32 @@ fn render_experience_tab(
         (2, "Banda larga baixa velocidade"),
     ];
 
-    let launch_modes: &[(ConnectionLaunchMode, &str, &str)] = &[
+    let auto_connect_modes: &[(AutoConnectMode, &str, &str)] = &[
         (
-            ConnectionLaunchMode::Default,
-            "Usar Padrão Global",
-            "Utiliza o comportamento configurado no painel geral de Configurações do aplicativo.",
+            AutoConnectMode::ProfileDefault,
+            "Padrão do perfil",
+            "Segue o modo de exibição configurado na aba Tela deste perfil.",
         ),
         (
-            ConnectionLaunchMode::Embedded,
-            "Cliente Embutido",
-            "Abre em uma janela do app com título e barra de controles, usando o motor do mstsc. Com múltiplos monitores, usa o mstsc.",
+            AutoConnectMode::Tab,
+            "Em aba no app",
+            "Abre embutida em uma aba na janela principal.",
         ),
         (
-            ConnectionLaunchMode::Direct,
-            "mstsc.exe /v (Direto)",
-            "Conecta diretamente via mstsc.exe /v com parâmetros de tela. Não exibe aviso de segurança de fornecedor desconhecido.",
+            AutoConnectMode::Fullscreen,
+            "Tela cheia",
+            "Abre diretamente em tela cheia ao iniciar.",
         ),
         (
-            ConnectionLaunchMode::RdpFile,
-            "Arquivo .rdp",
-            "Gera um arquivo .rdp temporário no disco com opções completas de redirecionamento local.",
+            AutoConnectMode::Detached,
+            "Janela desacoplada",
+            "Abre em uma janela separada e independente do app.",
         ),
     ];
 
-    let launch_desc = launch_modes
+    let auto_connect_desc = auto_connect_modes
         .iter()
-        .find(|&&(m, _, _)| m == state.launch_mode)
+        .find(|&&(m, _, _)| m == state.auto_connect_mode)
         .map(|&(_, _, d)| d)
         .unwrap_or("");
 
@@ -1412,7 +1415,7 @@ fn render_experience_tab(
                     )
                 }),
         )
-        // Launch mode override
+        // Auto-connect on startup
         .child(
             div()
                 .p(px(16.))
@@ -1422,34 +1425,57 @@ fn render_experience_tab(
                 .border_color(rgb(theme::BORDER_SLATE_800))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .child(field_label("Método de Inicialização do Cliente Windows"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(launch_modes.iter().enumerate().map(|(i, &(mode, label, _))| {
-                            option_pill(
-                                ("launch-opt", i),
-                                label,
-                                state.launch_mode == mode,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = &mut this.connection_modal {
-                                        m.launch_mode = mode;
-                                        cx.notify();
-                                    }
-                                }),
+                .gap(px(12.))
+                .child(toggle_card(
+                    "exp-auto-connect",
+                    state.auto_connect,
+                    false,
+                    "Conectar automaticamente ao iniciar",
+                    "Abre esta conexão automaticamente quando o Windows RDP Manager for iniciado",
+                    cx.listener(|this, checked, _, cx| {
+                        if let Some(m) = &mut this.connection_modal {
+                            m.auto_connect = *checked;
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .when(state.auto_connect, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(field_label("Modo de Abertura Automática"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .children(auto_connect_modes.iter().enumerate().map(
+                                        |(i, &(mode, label, _))| {
+                                            option_pill(
+                                                ("autoconnect-opt", i),
+                                                label,
+                                                state.auto_connect_mode == mode,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if let Some(m) = &mut this.connection_modal {
+                                                        m.auto_connect_mode = mode;
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            )
+                                        },
+                                    )),
                             )
-                        })),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme::TEXT_SLATE_400))
-                        .child(launch_desc),
-                ),
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::TEXT_SLATE_400))
+                                    .child(auto_connect_desc),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
 }

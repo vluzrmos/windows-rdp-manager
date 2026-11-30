@@ -8,7 +8,6 @@ use gpui_kit::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, si
 use windows_rdp_manager::platform::single_instance::{CliArgs, try_acquire_or_forward};
 use windows_rdp_manager::platform::tray::TrayController;
 use windows_rdp_manager::platform::{AppEvent, window_control};
-use windows_rdp_manager::services::rdp::RdpManager;
 use windows_rdp_manager::services::storage::StorageService;
 use windows_rdp_manager::ui::actions::bind_keys;
 use windows_rdp_manager::ui::app::RdpManagerApp;
@@ -25,7 +24,6 @@ fn main() {
     };
 
     let storage = Arc::new(StorageService::default_user_data());
-    let rdp = Arc::new(RdpManager::default());
     let initial_connections = storage.get_connections();
 
     gpui_kit::application()
@@ -48,14 +46,14 @@ fn main() {
             };
 
             let storage_win = Arc::clone(&storage);
-            let rdp_win = Arc::clone(&rdp);
+            let app_tx_win = event_tx.clone();
             let cli_win = cli.clone();
 
             let (_window_handle, app_entity) = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| {
                     RdpManagerApp::new(
                         storage_win,
-                        rdp_win,
+                        app_tx_win,
                         tray,
                         event_rx,
                         cli_win,
@@ -69,7 +67,7 @@ fn main() {
             let app_for_close = app_entity.clone();
             let _ = _window_handle.update(cx, |_, window, cx| {
                 window.on_window_should_close(cx, move |window, cx| {
-                    let should_close = app_for_close.update(cx, |app, _| {
+                    let should_close = app_for_close.update(cx, |app, cx| {
                         if app.settings.minimize_to_tray
                             && app.settings.close_to_tray
                             && !app.is_quitting
@@ -81,6 +79,7 @@ fn main() {
                         } else {
                             app.is_quitting = true;
                             app.tray.take();
+                            app.disconnect_all_sessions(cx);
                             true
                         }
                     });

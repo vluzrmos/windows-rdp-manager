@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
-use crate::models::{AppSettings, DEFAULT_RDP_PORT, LaunchMode};
+use crate::models::{AppSettings, DEFAULT_RDP_PORT};
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
     field_label, input_container, modal_backdrop, modal_header, primary_btn, secondary_btn,
@@ -26,7 +26,6 @@ pub struct SettingsModalState {
     pub start_with_windows: bool,
     pub confirm_before_delete: bool,
     pub default_group: Entity<InputState>,
-    pub default_launch_mode: LaunchMode,
 }
 
 impl SettingsModalState {
@@ -60,7 +59,6 @@ impl SettingsModalState {
             start_with_windows: settings.start_with_windows,
             confirm_before_delete: settings.confirm_before_delete,
             default_group,
-            default_launch_mode: settings.default_launch_mode,
         }
     }
 }
@@ -102,56 +100,6 @@ pub fn render_settings_modal(
         .flex()
         .flex_col()
         .gap(px(16.))
-        // Launch mode
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(field_label("Modo de Inicialização Padrão do RDP"))
-                .child(launch_mode_card(
-                    "sett-mode-embedded",
-                    IconName::Monitor,
-                    "Cliente Embutido (controle RDP nativo)",
-                    Some("Recomendado"),
-                    "Abre a sessão em uma janela própria do app, com título personalizado e barra de controles, usando o mesmo motor do mstsc. A senha é entregue diretamente em memória, sem passar pelo Credential Manager.",
-                    state.default_launch_mode == LaunchMode::Embedded,
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.settings_modal {
-                            m.default_launch_mode = LaunchMode::Embedded;
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(launch_mode_card(
-                    "sett-mode-direct",
-                    IconName::Play,
-                    "Linha de Comando Direta (mstsc.exe /v)",
-                    None,
-                    "Abre a conexão passando os parâmetros diretamente ao executável nativo. Não exibe o aviso de segurança de \"Fornecedor desconhecido\" e autentica com credencial temporária removida ao fechar.",
-                    state.default_launch_mode == LaunchMode::Direct,
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.settings_modal {
-                            m.default_launch_mode = LaunchMode::Direct;
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .child(launch_mode_card(
-                    "sett-mode-rdp",
-                    IconName::Folder,
-                    "Perfis de Arquivo RDP (.rdp)",
-                    None,
-                    "Gera um arquivo de configuração temporário em disco. Suporta recursos avançados de redirecionamento (impressoras, unidades específicas), mas o Windows pode exibir alerta de arquivo não assinado.",
-                    state.default_launch_mode == LaunchMode::RdpFile,
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.settings_modal {
-                            m.default_launch_mode = LaunchMode::RdpFile;
-                            cx.notify();
-                        }
-                    }),
-                )),
-        )
         // Comportamento e Bandeja
         .child(
             div()
@@ -428,94 +376,4 @@ pub fn render_settings_modal(
         body,
         footer,
     )
-}
-
-fn launch_mode_card(
-    id: &'static str,
-    icon: IconName,
-    title: &'static str,
-    badge: Option<&'static str>,
-    desc: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .p(px(12.))
-        .rounded(px(12.))
-        .border_1()
-        .cursor_pointer()
-        .when(active, |s| {
-            s.bg(theme::color_alpha(theme::BLUE_600, 0.12))
-                .border_color(rgb(theme::BLUE_500))
-        })
-        .when(!active, |s| {
-            s.bg(theme::color_alpha(theme::BG_SLATE_900, 0.65))
-                .border_color(rgb(theme::BORDER_SLATE_800))
-                .hover(|h| h.border_color(rgb(theme::BORDER_SLATE_700)))
-        })
-        .on_click(on_click)
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(12.))
-        .child(
-            div()
-                .p(px(6.))
-                .rounded(px(8.))
-                .bg(rgb(if active {
-                    theme::BLUE_500
-                } else {
-                    theme::BG_SLATE_800
-                }))
-                .text_color(rgb(if active {
-                    theme::TEXT_WHITE
-                } else {
-                    theme::TEXT_SLATE_400
-                }))
-                .child(Icon::new(icon).size(px(15.))),
-        )
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .text_color(rgb(theme::TEXT_WHITE))
-                                .child(title),
-                        )
-                        .when_some(badge, |el, b| {
-                            el.child(
-                                div()
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(theme::color_alpha(theme::EMERALD_950, 0.85))
-                                    .border_1()
-                                    .border_color(theme::color_alpha(theme::EMERALD_800, 0.5))
-                                    .text_size(px(10.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::EMERALD_400))
-                                    .child(b),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme::TEXT_SLATE_400))
-                        .child(desc),
-                ),
-        )
-        .into_any_element()
 }

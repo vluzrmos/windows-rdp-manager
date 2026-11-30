@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use super::LaunchMode;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -24,10 +22,6 @@ pub struct AppSettings {
     #[serde(default = "default_group")]
     pub default_group: String,
     #[serde(default)]
-    pub default_launch_mode: LaunchMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_mode_version: Option<u32>,
-    #[serde(default)]
     pub master_password_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub salt: Option<String>,
@@ -47,8 +41,6 @@ impl Default for AppSettings {
             start_with_windows: false,
             confirm_before_delete: true,
             default_group: "Geral".to_string(),
-            default_launch_mode: LaunchMode::Embedded,
-            launch_mode_version: Some(2),
             master_password_enabled: false,
             salt: None,
             password_verifier_hash: None,
