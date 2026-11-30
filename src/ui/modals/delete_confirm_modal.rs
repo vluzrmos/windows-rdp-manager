@@ -19,6 +19,7 @@ pub fn render_delete_confirm_modal(
         .id("delete-confirm-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
         .bg(theme::color_alpha(0x000000, 0.65))
         .flex()
         .items_center()
