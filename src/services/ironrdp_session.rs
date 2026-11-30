@@ -43,6 +43,20 @@ pub enum SessionStatus {
     Disconnected(String),
 }
 
+#[derive(Debug, Clone, Default)]
+pub enum RemotePointerUpdate {
+    #[default]
+    Default,
+    Hidden,
+    Bitmap {
+        width: u16,
+        height: u16,
+        hotspot_x: u16,
+        hotspot_y: u16,
+        rgba: Vec<u8>,
+    },
+}
+
 #[derive(Debug)]
 pub enum SessionEvent {
     Frame {
@@ -50,6 +64,7 @@ pub enum SessionEvent {
         width: u32,
         height: u32,
     },
+    Pointer(RemotePointerUpdate),
     Disconnected(String),
 }
 
@@ -436,6 +451,48 @@ pub fn spawn_session(
                         .await
                         .is_err()
                     {
+                        sent_disconnect = true;
+                        break;
+                    }
+                }
+                RdpOutputEvent::PointerDefault => {
+                    if ui_tx
+                        .send(SessionEvent::Pointer(RemotePointerUpdate::Default))
+                        .await
+                        .is_err()
+                    {
+                        sent_disconnect = true;
+                        break;
+                    }
+                }
+                RdpOutputEvent::PointerHidden => {
+                    if ui_tx
+                        .send(SessionEvent::Pointer(RemotePointerUpdate::Hidden))
+                        .await
+                        .is_err()
+                    {
+                        sent_disconnect = true;
+                        break;
+                    }
+                }
+                RdpOutputEvent::PointerBitmap(pointer) => {
+                    let expected_len =
+                        usize::from(pointer.width) * usize::from(pointer.height) * 4;
+                    let update = if pointer.width == 0
+                        || pointer.height == 0
+                        || pointer.bitmap_data.len() < expected_len
+                    {
+                        RemotePointerUpdate::Hidden
+                    } else {
+                        RemotePointerUpdate::Bitmap {
+                            width: pointer.width,
+                            height: pointer.height,
+                            hotspot_x: pointer.hotspot_x,
+                            hotspot_y: pointer.hotspot_y,
+                            rgba: pointer.bitmap_data.clone(),
+                        }
+                    };
+                    if ui_tx.send(SessionEvent::Pointer(update)).await.is_err() {
                         sent_disconnect = true;
                         break;
                     }

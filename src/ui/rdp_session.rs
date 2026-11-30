@@ -17,15 +17,16 @@ use image::{Frame as ImageFrame, RgbaImage};
 use zeroize::Zeroizing;
 
 use crate::models::connection::RdpConnection;
-use crate::platform::{AppEvent, keyboard_hook, window_control};
+use crate::platform::{AppEvent, keyboard_hook, remote_cursor, window_control};
 use crate::services::ironrdp_session::{
-    IronRdpHandle, SessionEvent, SessionStatus, clamp_even_dimension, keystroke_to_rdp_input,
-    resolve_initial_desktop_size, spawn_session,
+    IronRdpHandle, RemotePointerUpdate, SessionEvent, SessionStatus, clamp_even_dimension,
+    keystroke_to_rdp_input, resolve_initial_desktop_size, spawn_session,
 };
 use crate::ui::theme;
 
 const MAX_STALE_FRAMES: usize = 8;
 const ESTIMATED_PILL_WIDTH: f32 = 580.0;
+const PILL_EDGE_MARGIN: f32 = 8.0;
 
 /// GPUI entity that owns a live embedded IronRDP session, its decoded video frame,
 /// input translation (mouse, keyboard, wheel, modifiers), and dynamic desktop resize.
@@ -53,11 +54,17 @@ pub struct RdpSession {
     connection_gen: u64,
     pill_offset_x: f32,
     pill_drag_start: Option<(f32, f32)>,
+    pill_width: Rc<Cell<f32>>,
+    last_pointer: RemotePointerUpdate,
+    current_hwnd: Option<isize>,
+    viewport_hovered: bool,
+    pill_hovered: bool,
 }
 
 impl Drop for RdpSession {
     fn drop(&mut self) {
         keyboard_hook::clear_capture_for_session(&self.conn.id);
+        remote_cursor::clear_for_session(&self.conn.id);
     }
 }
 
@@ -89,6 +96,11 @@ impl RdpSession {
             connection_gen: 0,
             pill_offset_x: 0.0,
             pill_drag_start: None,
+            pill_width: Rc::new(Cell::new(0.0)),
+            last_pointer: RemotePointerUpdate::Default,
+            current_hwnd: None,
+            viewport_hovered: false,
+            pill_hovered: false,
         }
     }
 
@@ -115,6 +127,8 @@ impl RdpSession {
         self.last_requested_size = desktop_size;
         self.status = SessionStatus::Connecting;
         self.last_modifiers = Modifiers::default();
+        self.last_pointer = RemotePointerUpdate::Default;
+        remote_cursor::clear_for_session(&self.conn.id);
 
         match spawn_session(&self.conn, &self.password, desktop_size) {
             Ok((handle, rx)) => {
@@ -150,6 +164,8 @@ impl RdpSession {
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         keyboard_hook::clear_capture_for_session(&self.conn.id);
+        self.last_pointer = RemotePointerUpdate::Default;
+        remote_cursor::clear_for_session(&self.conn.id);
         self.connection_gen = self.connection_gen.wrapping_add(1);
         if let Some(handle) = self.handle.take() {
             handle.disconnect();
@@ -160,6 +176,8 @@ impl RdpSession {
 
     pub fn sync_disconnect(&mut self) {
         keyboard_hook::clear_capture_for_session(&self.conn.id);
+        self.last_pointer = RemotePointerUpdate::Default;
+        remote_cursor::clear_for_session(&self.conn.id);
         self.connection_gen = self.connection_gen.wrapping_add(1);
         if let Some(handle) = self.handle.take() {
             handle.force_abort();
@@ -191,6 +209,26 @@ impl RdpSession {
         }
     }
 
+    fn is_canvas_hovered(&self) -> bool {
+        self.status == SessionStatus::Connected
+            && self.viewport_hovered
+            && !self.pill_hovered
+            && self.pill_drag_start.is_none()
+    }
+
+    fn sync_remote_cursor_to_hwnd(&self, with_update: bool) {
+        let Some(hwnd) = self.current_hwnd else {
+            return;
+        };
+        let active_hover = self.is_canvas_hovered();
+        let update = if with_update || active_hover {
+            Some(&self.last_pointer)
+        } else {
+            None
+        };
+        remote_cursor::sync_cursor(hwnd, &self.conn.id, update, active_hover);
+    }
+
     fn handle_session_event(&mut self, evt: SessionEvent, cx: &mut Context<Self>) {
         match evt {
             SessionEvent::Frame { bgra, width, height } => {
@@ -210,12 +248,19 @@ impl RdpSession {
                     self.frame_size = (width, height);
                     if matches!(self.status, SessionStatus::Connecting) {
                         self.status = SessionStatus::Connected;
+                        self.sync_remote_cursor_to_hwnd(true);
                     }
                     cx.notify();
                 }
             }
+            SessionEvent::Pointer(ptr_update) => {
+                self.last_pointer = ptr_update;
+                self.sync_remote_cursor_to_hwnd(true);
+            }
             SessionEvent::Disconnected(reason) => {
                 self.handle = None;
+                self.last_pointer = RemotePointerUpdate::Default;
+                remote_cursor::clear_for_session(&self.conn.id);
                 self.status = SessionStatus::Disconnected(reason);
                 cx.notify();
             }
@@ -309,7 +354,13 @@ impl RdpSession {
 
     fn max_pill_offset(&self) -> f32 {
         let viewport_w = f32::from(self.canvas_bounds.get().size.width);
-        ((viewport_w - ESTIMATED_PILL_WIDTH) * 0.5).max(0.0)
+        let measured = self.pill_width.get();
+        let pill_w = if measured > 1.0 {
+            measured
+        } else {
+            ESTIMATED_PILL_WIDTH
+        };
+        ((viewport_w - pill_w) * 0.5 - PILL_EDGE_MARGIN).max(0.0)
     }
 
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -354,6 +405,7 @@ impl RdpSession {
         if self.pill_drag_start.is_some() {
             if event.button == MouseButton::Left {
                 self.pill_drag_start = None;
+                self.sync_remote_cursor_to_hwnd(false);
             }
             return;
         }
@@ -618,6 +670,14 @@ impl RdpSession {
             0.0
         };
         let is_dragging = self.pill_drag_start.is_some();
+        let pill_w_cell = self.pill_width.clone();
+        let pill_width_tracker = canvas(
+            move |bounds, _, _| {
+                pill_w_cell.set(f32::from(bounds.size.width));
+            },
+            |_, _, _, _| {},
+        )
+        .size_full();
 
         div()
             .id(SharedString::from(format!("fs-pill-{conn_id}")))
@@ -629,6 +689,7 @@ impl RdpSession {
             .justify_center()
             .child(
                 div()
+                    .id(SharedString::from(format!("fs-pill-body-{conn_id}")))
                     .relative()
                     .left(px(clamped_offset))
                     .when(!is_dragging, |el| el.opacity(0.65).hover(|s| s.opacity(1.0)))
@@ -645,13 +706,24 @@ impl RdpSession {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
+                    .on_hover(cx.listener(|this, hovered: &bool, window, _| {
+                        this.current_hwnd = window_control::hwnd_from_window(window);
+                        this.pill_hovered = *hovered;
+                        this.sync_remote_cursor_to_hwnd(false);
+                    }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
                     .child(
                         div()
+                            .absolute()
+                            .inset_0()
+                            .child(pill_width_tracker),
+                    )
+                    .child(
+                        div()
                             .id(SharedString::from(format!("fs-drag-{conn_id}")))
-                            .h_full()
+                            .h(px(24.))
                             .pr(px(6.))
                             .flex()
                             .flex_row()
@@ -660,18 +732,26 @@ impl RdpSession {
                             .cursor(gpui_kit::CursorStyle::OpenHand)
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                    this.current_hwnd = window_control::hwnd_from_window(window);
+                                    let max_off = this.max_pill_offset();
+                                    this.pill_offset_x = this.pill_offset_x.clamp(-max_off, max_off);
                                     this.pill_drag_start = Some((
                                         f32::from(event.position.x),
                                         this.pill_offset_x,
                                     ));
+                                    this.sync_remote_cursor_to_hwnd(false);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),
                             )
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
                                     .text_size(px(11.))
+                                    .line_height(px(11.))
+                                    .whitespace_nowrap()
                                     .text_color(rgb(theme::TEXT_SLATE_500))
                                     .child("⋮⋮"),
                             )
@@ -684,14 +764,22 @@ impl RdpSession {
                             )
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
                                     .text_size(px(11.))
+                                    .line_height(px(11.))
+                                    .whitespace_nowrap()
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::TEXT_WHITE))
                                     .child(self.conn.name.clone()),
                             )
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
                                     .text_size(px(11.))
+                                    .line_height(px(11.))
+                                    .whitespace_nowrap()
                                     .text_color(rgb(theme::TEXT_SLATE_400))
                                     .child(addr_label),
                             ),
@@ -779,11 +867,18 @@ impl RdpSession {
             cx.drop_image(stale, Some(window));
         }
 
+        let new_hwnd = window_control::hwnd_from_window(window);
+        if self.current_hwnd != new_hwnd {
+            remote_cursor::clear_for_session(&self.conn.id);
+            self.current_hwnd = new_hwnd;
+            self.sync_remote_cursor_to_hwnd(true);
+        }
+
         if self.focus_handle.is_focused(window)
             && window.is_window_active()
             && !matches!(self.status, SessionStatus::Disconnected(_))
             && let Some(handle) = &self.handle
-            && let Some(hwnd) = window_control::hwnd_from_window(window)
+            && let Some(hwnd) = new_hwnd
         {
             keyboard_hook::set_active_capture(
                 self.conn.id.clone(),
@@ -842,6 +937,14 @@ impl RdpSession {
                     .overflow_hidden()
                     .bg(rgb(0x000000))
                     .track_focus(&self.focus_handle)
+                    .on_hover(cx.listener(|this, hovered: &bool, window, _| {
+                        this.current_hwnd = window_control::hwnd_from_window(window);
+                        this.viewport_hovered = *hovered;
+                        if !*hovered {
+                            this.pill_hovered = false;
+                        }
+                        this.sync_remote_cursor_to_hwnd(false);
+                    }))
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                         this.handle_mouse_move(event, cx);
                     }))

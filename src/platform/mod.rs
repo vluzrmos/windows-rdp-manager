@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod jump_list;
 pub mod keyboard_hook;
+pub mod remote_cursor;
 pub mod single_instance;
 pub mod tray;
 pub mod window_control;

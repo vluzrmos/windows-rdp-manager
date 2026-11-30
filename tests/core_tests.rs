@@ -451,6 +451,7 @@ fn live_rdp_test_server_handshake_and_frames() {
                 }
                 last_frame = Some((bgra, width, height));
             }
+            Ok(SessionEvent::Pointer(_)) => {}
             Ok(SessionEvent::Disconnected(reason)) => {
                 failure = Some(reason);
                 break;
