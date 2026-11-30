@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, canvas,
-    deferred, div, img, px, rgb,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, WeakEntity,
+    Window, canvas, deferred, div, img, px, rgb,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use zeroize::Zeroizing;
@@ -68,6 +69,7 @@ pub struct RdpSession {
     stale_frames: Vec<Arc<RenderImage>>,
 
     pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    scroll_handle: ScrollHandle,
     pub handle: Option<IronRdpHandle>,
     pub focus_handle: FocusHandle,
     pub app_tx: async_channel::Sender<AppEvent>,
@@ -80,8 +82,6 @@ pub struct RdpSession {
     region_selection: Option<RegionSelectionState>,
 
     last_modifiers: Modifiers,
-    resize_gen: u64,
-    last_requested_size: (u16, u16),
     connection_gen: u64,
     pill_offset_x: f32,
     pill_drag_start: Option<(f32, f32)>,
@@ -120,6 +120,7 @@ impl RdpSession {
             frame_painted: false,
             stale_frames: Vec::new(),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            scroll_handle: ScrollHandle::new(),
             handle: None,
             focus_handle: cx.focus_handle(),
             app_tx,
@@ -130,8 +131,6 @@ impl RdpSession {
             open_capture_menu: None,
             region_selection: None,
             last_modifiers: Modifiers::default(),
-            resize_gen: 0,
-            last_requested_size: (0, 0),
             connection_gen: 0,
             pill_offset_x: 0.0,
             pill_drag_start: None,
@@ -163,7 +162,6 @@ impl RdpSession {
         let conn_gen = self.connection_gen;
 
         let desktop_size = resolve_initial_desktop_size(&self.conn, initial_viewport);
-        self.last_requested_size = desktop_size;
         self.status = SessionStatus::Connecting;
         self.last_modifiers = Modifiers::default();
         self.last_pointer = RemotePointerUpdate::Default;
@@ -422,10 +420,7 @@ impl RdpSession {
 
     pub fn toggle_smart_sizing(&mut self, cx: &mut Context<Self>) {
         self.smart_sizing = !self.smart_sizing;
-        if !self.smart_sizing && self.status == SessionStatus::Connected {
-            let (w, h) = self.current_viewport_or_default();
-            self.on_viewport_resized(w, h, cx);
-        }
+        self.scroll_handle.set_offset(Point::default());
         cx.notify();
     }
 
@@ -511,65 +506,14 @@ impl RdpSession {
         }
     }
 
-    fn on_viewport_resized(&mut self, raw_w: u16, raw_h: u16, cx: &mut Context<Self>) {
-        if self.smart_sizing || !matches!(self.status, SessionStatus::Connected) {
-            return;
-        }
-        if raw_w < 320 || raw_h < 200 {
-            return;
-        }
-        let target = (clamp_even_dimension(raw_w), clamp_even_dimension(raw_h));
-        if target == self.last_requested_size {
-            return;
-        }
-        self.resize_gen = self.resize_gen.wrapping_add(1);
-        let resize_token = self.resize_gen;
-        let pending = target;
-
-        cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let _ = this.update(cx, |session, _| {
-                if session.resize_gen == resize_token
-                    && !session.smart_sizing
-                    && matches!(session.status, SessionStatus::Connected)
-                    && let Some(handle) = &session.handle
-                {
-                    session.last_requested_size = pending;
-                    handle.send_resize(pending.0, pending.1, 100);
-                }
-            });
-        })
-        .detach();
-    }
-
     fn map_to_remote(&self, pos: Point<Pixels>) -> Option<(u16, u16)> {
+        let (scale, off_x, off_y, _, _) = self.viewport_image_layout()?;
         let (fw_u32, fh_u32) = self.frame_size;
-        if fw_u32 == 0 || fh_u32 == 0 {
-            return None;
-        }
         let bounds = self.canvas_bounds.get();
-        let bw = f32::from(bounds.size.width);
-        let bh = f32::from(bounds.size.height);
-        if bw <= 0.0 || bh <= 0.0 {
-            return None;
-        }
-
         let fw = fw_u32 as f32;
         let fh = fh_u32 as f32;
         let local_x = f32::from(pos.x) - f32::from(bounds.origin.x);
         let local_y = f32::from(pos.y) - f32::from(bounds.origin.y);
-
-        // Matches ObjectFit::Contain centering and proportional scaling.
-        let scale = (bw / fw).min(bh / fh);
-        if scale <= 0.0 {
-            return None;
-        }
-        let render_w = fw * scale;
-        let render_h = fh * scale;
-        let off_x = (bw - render_w) * 0.5;
-        let off_y = (bh - render_h) * 0.5;
 
         let rx = ((local_x - off_x) / scale).round().clamp(0.0, fw - 1.0) as u16;
         let ry = ((local_y - off_y) / scale).round().clamp(0.0, fh - 1.0) as u16;
@@ -589,15 +533,30 @@ impl RdpSession {
         }
         let fw = fw_u32 as f32;
         let fh = fh_u32 as f32;
-        let scale = (bw / fw).min(bh / fh);
-        if scale <= 0.0 {
-            return None;
+        if self.smart_sizing {
+            let scale = (bw / fw).min(bh / fh);
+            if scale <= 0.0 {
+                return None;
+            }
+            let render_w = fw * scale;
+            let render_h = fh * scale;
+            let off_x = (bw - render_w) * 0.5;
+            let off_y = (bh - render_h) * 0.5;
+            Some((scale, off_x, off_y, bw, bh))
+        } else {
+            let scroll = self.scroll_handle.offset();
+            let off_x = if bw > fw {
+                (bw - fw) * 0.5
+            } else {
+                f32::from(scroll.x)
+            };
+            let off_y = if bh > fh {
+                (bh - fh) * 0.5
+            } else {
+                f32::from(scroll.y)
+            };
+            Some((1.0, off_x, off_y, bw, bh))
         }
-        let render_w = fw * scale;
-        let render_h = fh * scale;
-        let off_x = (bw - render_w) * 0.5;
-        let off_y = (bh - render_h) * 0.5;
-        Some((scale, off_x, off_y, bw, bh))
     }
 
     fn viewport_local_to_remote_region(
@@ -1378,7 +1337,6 @@ impl RdpSession {
         }
 
         let bounds_cell = self.canvas_bounds.clone();
-        let entity_handle = cx.entity().downgrade();
         let smart_sizing = self.smart_sizing;
         let has_frame = self.current_frame.is_some();
         if has_frame {
@@ -1392,17 +1350,17 @@ impl RdpSession {
         let current_frame = self.current_frame.clone();
         let is_fullscreen = self.is_fullscreen;
         let show_docked_toolbar = !self.is_detached && !is_fullscreen;
+        let (fw_u32, fh_u32) = self.frame_size;
+        let fw = fw_u32 as f32;
+        let fh = fh_u32 as f32;
+        let cur_bounds = self.canvas_bounds.get();
+        let bw = f32::from(cur_bounds.size.width).max(0.0);
+        let bh = f32::from(cur_bounds.size.height).max(0.0);
+        let has_overflow = !smart_sizing && has_frame && (fw > bw + 1.0 || fh > bh + 1.0);
 
         let canvas_tracker = canvas(
-            move |bounds, _, cx| {
+            move |bounds, _, _| {
                 bounds_cell.set(bounds);
-                if !smart_sizing {
-                    let bw = f32::from(bounds.size.width).round().max(0.0) as u16;
-                    let bh = f32::from(bounds.size.height).round().max(0.0) as u16;
-                    let _ = entity_handle.update(cx, |session, cx| {
-                        session.on_viewport_resized(bw, bh, cx);
-                    });
-                }
             },
             |_, _, _, _| {},
         )
@@ -1416,79 +1374,112 @@ impl RdpSession {
             .when(show_docked_toolbar, |el| el.child(self.render_docked_toolbar(cx)))
             .child(
                 div()
-                    .id(SharedString::from(format!("rdp-viewport-{conn_id}")))
                     .relative()
                     .flex_1()
                     .w_full()
                     .min_h_0()
                     .overflow_hidden()
                     .bg(rgb(0x000000))
-                    .when(self.region_selection.is_some(), |s| s.cursor_crosshair())
-                    .track_focus(&self.focus_handle)
-                    .on_hover(cx.listener(|this, hovered: &bool, window, _| {
-                        this.current_hwnd = window_control::hwnd_from_window(window);
-                        this.viewport_hovered = *hovered;
-                        if !*hovered {
-                            this.pill_hovered = false;
-                        }
-                        this.sync_remote_cursor_to_hwnd(false);
-                    }))
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        this.handle_mouse_move(event, cx);
-                    }))
-                    .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        this.handle_mouse_down(event, window, cx);
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                            this.handle_mouse_up(event, cx);
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                            this.handle_mouse_up(event, cx);
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                            this.handle_mouse_up(event, cx);
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Middle,
-                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                            this.handle_mouse_up(event, cx);
-                        }),
-                    )
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
-                        this.handle_scroll_wheel(event);
-                    }))
-                    .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
-                        this.handle_modifiers_changed(event);
-                    }))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        this.handle_key_down(event, cx);
-                    }))
-                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                        this.handle_key_up(event, cx);
-                    }))
                     .child(
                         div()
                             .absolute()
                             .inset_0()
                             .child(canvas_tracker),
                     )
-                    .when_some(current_frame, |el, frame| {
-                        el.child(
-                            div().size_full().child(
-                                img(frame)
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            ),
-                        )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("rdp-viewport-{conn_id}")))
+                            .size_full()
+                            .when(!smart_sizing, |s| {
+                                s.overflow_scroll().track_scroll(&self.scroll_handle)
+                            })
+                            .when(smart_sizing, |s| s.overflow_hidden())
+                            .when(self.region_selection.is_some(), |s| s.cursor_crosshair())
+                            .track_focus(&self.focus_handle)
+                            .on_hover(cx.listener(|this, hovered: &bool, window, _| {
+                                this.current_hwnd = window_control::hwnd_from_window(window);
+                                this.viewport_hovered = *hovered;
+                                if !*hovered {
+                                    this.pill_hovered = false;
+                                }
+                                this.sync_remote_cursor_to_hwnd(false);
+                            }))
+                            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                                this.handle_mouse_move(event, cx);
+                            }))
+                            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.handle_mouse_down(event, window, cx);
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                    this.handle_mouse_up(event, cx);
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                    this.handle_mouse_up(event, cx);
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Right,
+                                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                    this.handle_mouse_up(event, cx);
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Middle,
+                                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                    this.handle_mouse_up(event, cx);
+                                }),
+                            )
+                            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                                this.handle_scroll_wheel(event);
+                                if this.status == SessionStatus::Connected {
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+                                this.handle_modifiers_changed(event);
+                            }))
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                this.handle_key_down(event, cx);
+                            }))
+                            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                                this.handle_key_up(event, cx);
+                            }))
+                            .when_some(current_frame, |el, frame| {
+                                if smart_sizing {
+                                    el.child(
+                                        div().size_full().child(
+                                            img(frame)
+                                                .size_full()
+                                                .object_fit(ObjectFit::Contain),
+                                        ),
+                                    )
+                                } else {
+                                    let content_w = fw.max(bw);
+                                    let content_h = fh.max(bh);
+                                    el.child(
+                                        div()
+                                            .w(px(content_w))
+                                            .h(px(content_h))
+                                            .flex()
+                                            .when(bw > fw, |d| d.justify_center())
+                                            .when(bh > fh, |d| d.items_center())
+                                            .child(
+                                                img(frame)
+                                                    .w(px(fw))
+                                                    .h(px(fh))
+                                                    .flex_shrink_0(),
+                                            ),
+                                    )
+                                }
+                            }),
+                    )
+                    .when(has_overflow && !is_fullscreen, |el| {
+                        el.child(Scrollbar::new(&self.scroll_handle).mode(ScrollbarMode::Always))
                     })
                     .when(matches!(status, SessionStatus::Connecting) && !has_frame, |el| {
                         el.child(render_overlay_card(

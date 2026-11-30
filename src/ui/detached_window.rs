@@ -1,9 +1,11 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, Styled, Window, WindowControlArea, div, px, rgb,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
+    rgb,
 };
 
 use crate::platform::{AppEvent, window_control};
@@ -312,6 +314,7 @@ impl DetachedSessionWindow {
                                     .text_color(rgb(theme::TEXT_WHITE))
                             })
                             .cursor_pointer()
+                            .tooltip(|window, cx| Tooltip::new("Minimizar").build(window, cx))
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.minimize_window();
                                 cx.stop_propagation();
@@ -332,8 +335,16 @@ impl DetachedSessionWindow {
                                     .text_color(rgb(theme::TEXT_WHITE))
                             })
                             .cursor_pointer()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(if is_max { "Restaurar" } else { "Maximizar" })
+                                    .build(window, cx)
+                            })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.zoom_window();
+                                if let Some(hwnd) = window_control::hwnd_from_window(window) {
+                                    window_control::toggle_maximize(hwnd);
+                                } else {
+                                    window.zoom_window();
+                                }
                                 cx.stop_propagation();
                             })
                             .child(
@@ -356,6 +367,7 @@ impl DetachedSessionWindow {
                             .text_color(rgb(theme::TEXT_SLATE_400))
                             .hover(|s| s.bg(rgb(theme::RED_600)).text_color(rgb(theme::TEXT_WHITE)))
                             .cursor_pointer()
+                            .tooltip(|window, cx| Tooltip::new("Fechar").build(window, cx))
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                                 if !this.reattaching {
                                     let _ = this

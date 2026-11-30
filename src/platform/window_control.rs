@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsZoomed,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{PCWSTR, w};
 
@@ -79,6 +79,23 @@ pub fn is_window_maximized(hwnd_raw: isize) -> bool {
     }
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
     unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+/// Alterna corretamente entre maximizado e restaurado no Windows.
+/// (`window.zoom_window()` no GPUI chama apenas `SW_MAXIMIZE` e não restaura.)
+pub fn toggle_maximize(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let cmd = if IsZoomed(hwnd).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_MAXIMIZE
+        };
+        let _ = ShowWindow(hwnd, cmd);
+    }
 }
 
 /// Retorna a resolução física `(largura, altura)` do monitor onde a janela está posicionada.
