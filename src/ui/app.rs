@@ -423,19 +423,28 @@ impl RdpManagerApp {
     }
 
     pub fn open_password_modal(&mut self, conn: RdpConnection, cx: &mut Context<Self>) {
-        match self.storage.get_decrypted_password(&conn.id) {
-            Ok(pwd) => {
-                self.password_modal = Some(PasswordModalState::new(conn, pwd));
-                cx.notify();
-            }
-            Err(err) => {
-                self.show_toast(
-                    format!("Erro ao descriptografar senha: {err}"),
-                    ToastKind::Error,
-                    cx,
-                );
-            }
-        }
+        let storage = self.storage.clone();
+        let conn_id = conn.id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { storage.get_decrypted_password(&conn_id) })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(pwd) => {
+                    app.password_modal = Some(PasswordModalState::new(conn, pwd));
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.show_toast(
+                        format!("Erro ao descriptografar senha: {err}"),
+                        ToastKind::Error,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_export_import_modal(
@@ -979,6 +988,9 @@ impl RdpManagerApp {
         let Some(modal) = &self.export_import_modal else {
             return;
         };
+        if modal.is_exporting {
+            return;
+        }
         let pwd = modal.export_password.read(cx).value().to_string();
         let confirm = modal.export_password_confirm.read(cx).value().to_string();
 
@@ -998,27 +1010,44 @@ impl RdpManagerApp {
             return;
         }
 
-        match self.storage.export_connections(&pwd) {
-            Ok(data) => {
-                if let Some(m) = &mut self.export_import_modal {
-                    m.export_error = None;
-                    m.exported_data = Some(data);
-                }
-                cx.notify();
-            }
-            Err(err) => {
-                if let Some(m) = &mut self.export_import_modal {
-                    m.export_error = Some(format!("Erro ao gerar exportação: {err}"));
-                }
-                cx.notify();
-            }
+        if let Some(m) = &mut self.export_import_modal {
+            m.is_exporting = true;
+            m.export_error = None;
         }
+        cx.notify();
+
+        let storage = self.storage.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { storage.export_connections(&pwd) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(m) = &mut app.export_import_modal {
+                    m.is_exporting = false;
+                    match result {
+                        Ok(data) => {
+                            m.export_error = None;
+                            m.exported_data = Some(data);
+                        }
+                        Err(err) => {
+                            m.export_error = Some(format!("Erro ao gerar exportação: {err}"));
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn submit_import_backup(&mut self, cx: &mut Context<Self>) {
         let Some(modal) = &self.export_import_modal else {
             return;
         };
+        if modal.is_importing {
+            return;
+        }
         let payload = modal.import_payload.read(cx).value().trim().to_string();
         let pwd = modal.import_password.read(cx).value().to_string();
 
@@ -1037,25 +1066,42 @@ impl RdpManagerApp {
             return;
         }
 
-        match self.storage.import_connections(&payload, &pwd) {
-            Ok(count) => {
-                self.reload_data(cx);
-                if let Some(m) = &mut self.export_import_modal {
-                    m.import_error = None;
-                    m.import_success = Some(format!(
-                        "{count} perfis de conexão foram importados e salvos com sucesso!"
-                    ));
-                }
-                cx.notify();
-            }
-            Err(err) => {
-                if let Some(m) = &mut self.export_import_modal {
-                    m.import_success = None;
-                    m.import_error = Some(err.to_string());
-                }
-                cx.notify();
-            }
+        if let Some(m) = &mut self.export_import_modal {
+            m.is_importing = true;
+            m.import_error = None;
+            m.import_success = None;
         }
+        cx.notify();
+
+        let storage = self.storage.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { storage.import_connections(&payload, &pwd) })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(count) => {
+                    app.reload_data(cx);
+                    if let Some(m) = &mut app.export_import_modal {
+                        m.is_importing = false;
+                        m.import_error = None;
+                        m.import_success = Some(format!(
+                            "{count} perfis de conexão foram importados e salvos com sucesso!"
+                        ));
+                        cx.notify();
+                    }
+                }
+                Err(err) => {
+                    if let Some(m) = &mut app.export_import_modal {
+                        m.is_importing = false;
+                        m.import_success = None;
+                        m.import_error = Some(err.to_string());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn submit_save_settings(&mut self, cx: &mut Context<Self>) {

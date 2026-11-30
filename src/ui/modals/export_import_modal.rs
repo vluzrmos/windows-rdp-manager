@@ -28,11 +28,13 @@ pub struct ExportImportModalState {
     pub export_password_confirm: Entity<InputState>,
     pub exported_data: Option<String>,
     pub export_error: Option<String>,
+    pub is_exporting: bool,
 
     pub import_payload: Entity<TextareaState>,
     pub import_password: Entity<InputState>,
     pub import_success: Option<String>,
     pub import_error: Option<String>,
+    pub is_importing: bool,
 }
 
 impl ExportImportModalState {
@@ -63,10 +65,12 @@ impl ExportImportModalState {
             export_password_confirm,
             exported_data: None,
             export_error: None,
+            is_exporting: false,
             import_payload,
             import_password,
             import_success: None,
             import_error: None,
+            is_importing: false,
         }
     }
 }
@@ -247,29 +251,44 @@ fn render_export_tab(
                             "Baixar Arquivo (.rdpbackup)",
                             Some(IconName::Download),
                             false,
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |_, _, window, cx| {
                                 let default_name = format!(
                                     "rdp_backup_{}.rdpbackup",
                                     Local::now().format("%Y-%m-%d")
                                 );
-                                if let Some(path) = rfd::FileDialog::new()
+                                let data_save = data_save.clone();
+                                // Usa diálogo assíncrono em thread separada para não abrir um
+                                // message loop Win32 aninhado na thread da UI do GPUI (o que
+                                // causa panic por borrow reentrante).
+                                let dialog = rfd::AsyncFileDialog::new()
+                                    .set_parent(window)
                                     .set_file_name(&default_name)
-                                    .add_filter("RDP Backup", &["rdpbackup"])
-                                    .save_file()
-                                {
-                                    match std::fs::write(&path, data_save.as_bytes()) {
-                                        Ok(()) => this.show_toast(
+                                    .add_filter("RDP Backup", &["rdpbackup"]);
+                                cx.spawn(async move |this, cx| {
+                                    let Some(file) = dialog.save_file().await else {
+                                        return;
+                                    };
+                                    let path = file.path().to_path_buf();
+                                    let write_res = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            std::fs::write(&path, data_save.as_bytes())
+                                        })
+                                        .await;
+                                    let _ = this.update(cx, |app, cx| match write_res {
+                                        Ok(()) => app.show_toast(
                                             "Backup salvo com sucesso!",
                                             ToastKind::Success,
                                             cx,
                                         ),
-                                        Err(e) => this.show_toast(
+                                        Err(e) => app.show_toast(
                                             format!("Erro ao salvar arquivo: {e}"),
                                             ToastKind::Error,
                                             cx,
                                         ),
-                                    }
-                                }
+                                    });
+                                })
+                                .detach();
                             }),
                         )),
                     )
@@ -357,9 +376,13 @@ fn render_export_tab(
         })
         .child(primary_btn(
             "exp-submit",
-            "Gerar Arquivo Criptografado",
+            if state.is_exporting {
+                "Gerando Backup..."
+            } else {
+                "Gerar Arquivo Criptografado"
+            },
             Some(IconName::Download),
-            false,
+            state.is_exporting,
             cx.listener(|this, _, _, cx| {
                 this.submit_export_backup(cx);
             }),
@@ -384,29 +407,44 @@ fn render_import_tab(
                 .child(secondary_btn(
                     "imp-pick-file",
                     "Selecionar Arquivo...",
-                    cx.listener(|this, _, window, cx| {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("RDP Backup", &["rdpbackup", "json"])
-                            .pick_file()
-                        {
-                            match std::fs::read_to_string(&path) {
-                                Ok(content) => {
-                                    if let Some(m) = &mut this.export_import_modal {
-                                        m.import_payload
-                                            .update(cx, |s, cx| s.set_value(content, window, cx));
-                                        m.import_error = None;
-                                        cx.notify();
+                    cx.listener(|_, _, window, cx| {
+                        let window_handle = window.window_handle();
+                        // Usa diálogo assíncrono em thread separada para não abrir um
+                        // message loop Win32 aninhado na thread da UI do GPUI (o que
+                        // causa panic por borrow reentrante).
+                        let dialog = rfd::AsyncFileDialog::new()
+                            .set_parent(window)
+                            .add_filter("RDP Backup", &["rdpbackup", "json"]);
+                        cx.spawn(async move |this, cx| {
+                            let Some(file) = dialog.pick_file().await else {
+                                return;
+                            };
+                            let path = file.path().to_path_buf();
+                            let read_res = cx
+                                .background_executor()
+                                .spawn(async move { std::fs::read_to_string(&path) })
+                                .await;
+                            let _ = cx.update_window(window_handle, |_, window, cx| {
+                                let _ = this.update(cx, |app, cx| match read_res {
+                                    Ok(content) => {
+                                        if let Some(m) = &mut app.export_import_modal {
+                                            m.import_payload
+                                                .update(cx, |s, cx| s.set_value(content, window, cx));
+                                            m.import_error = None;
+                                            cx.notify();
+                                        }
                                     }
-                                }
-                                Err(e) => {
-                                    if let Some(m) = &mut this.export_import_modal {
-                                        m.import_error =
-                                            Some(format!("Erro ao ler arquivo: {e}"));
-                                        cx.notify();
+                                    Err(e) => {
+                                        if let Some(m) = &mut app.export_import_modal {
+                                            m.import_error =
+                                                Some(format!("Erro ao ler arquivo: {e}"));
+                                            cx.notify();
+                                        }
                                     }
-                                }
-                            }
-                        }
+                                });
+                            });
+                        })
+                        .detach();
                     }),
                 )),
         )
@@ -463,9 +501,13 @@ fn render_import_tab(
         })
         .child(primary_btn(
             "imp-submit",
-            "Restaurar e Importar Perfis",
+            if state.is_importing {
+                "Importando..."
+            } else {
+                "Restaurar e Importar Perfis"
+            },
             Some(IconName::Upload),
-            false,
+            state.is_importing,
             cx.listener(|this, _, _, cx| {
                 this.submit_import_backup(cx);
             }),
