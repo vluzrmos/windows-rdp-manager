@@ -58,27 +58,28 @@ pub fn color_alpha(hex: u32, alpha: f32) -> Hsla {
 
 pub fn apply_dark_theme(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
-    let theme = Theme::global_mut(cx);
-    theme.colors.background = rgb(BG_MAIN).into();
-    theme.colors.foreground = rgb(TEXT_SLATE_100).into();
-    theme.colors.border = rgb(BORDER_SLATE_700).into();
-    theme.colors.input = rgb(BG_SLATE_900).into();
-    theme.colors.primary = rgb(BLUE_600).into();
-    theme.colors.primary_hover = rgb(BLUE_500).into();
-    theme.colors.primary_foreground = rgb(TEXT_WHITE).into();
-    theme.colors.secondary = rgb(BG_SLATE_800).into();
-    theme.colors.secondary_hover = rgb(BG_SLATE_700).into();
-    theme.colors.secondary_foreground = rgb(TEXT_SLATE_200).into();
-    theme.colors.accent = rgb(BG_SLATE_800).into();
-    theme.colors.accent_foreground = rgb(TEXT_WHITE).into();
-    theme.colors.popover = rgb(BG_SLATE_900).into();
-    theme.colors.popover_foreground = rgb(TEXT_SLATE_200).into();
-    theme.colors.muted = rgb(BG_SLATE_900).into();
-    theme.colors.muted_foreground = rgb(TEXT_SLATE_400).into();
-    theme.colors.ring = rgb(BLUE_500).into();
-    theme.colors.caret = rgb(BLUE_400).into();
-    theme.colors.selection = color_alpha(BLUE_600, 0.35);
-    theme.colors.danger = rgb(ROSE_600).into();
-    theme.colors.danger_hover = rgb(ROSE_500).into();
-    theme.colors.danger_foreground = rgb(TEXT_WHITE).into();
+    Theme::update(cx, |theme| {
+        theme.colors.background = rgb(BG_MAIN).into();
+        theme.colors.foreground = rgb(TEXT_SLATE_100).into();
+        theme.colors.border = rgb(BORDER_SLATE_700).into();
+        theme.colors.input = rgb(TEXT_SLATE_500).into();
+        theme.colors.primary = rgb(BLUE_600).into();
+        theme.colors.primary_hover = rgb(BLUE_500).into();
+        theme.colors.primary_foreground = rgb(TEXT_WHITE).into();
+        theme.colors.secondary = rgb(BG_SLATE_800).into();
+        theme.colors.secondary_hover = rgb(BG_SLATE_700).into();
+        theme.colors.secondary_foreground = rgb(TEXT_SLATE_200).into();
+        theme.colors.accent = rgb(BG_SLATE_800).into();
+        theme.colors.accent_foreground = rgb(TEXT_WHITE).into();
+        theme.colors.popover = rgb(BG_SLATE_900).into();
+        theme.colors.popover_foreground = rgb(TEXT_SLATE_200).into();
+        theme.colors.muted = rgb(BG_SLATE_900).into();
+        theme.colors.muted_foreground = rgb(TEXT_SLATE_400).into();
+        theme.colors.ring = rgb(BLUE_500).into();
+        theme.colors.caret = rgb(BLUE_400).into();
+        theme.colors.selection = color_alpha(BLUE_600, 0.35);
+        theme.colors.danger = rgb(ROSE_600).into();
+        theme.colors.danger_hover = rgb(ROSE_500).into();
+        theme.colors.danger_foreground = rgb(TEXT_WHITE).into();
+    });
 }

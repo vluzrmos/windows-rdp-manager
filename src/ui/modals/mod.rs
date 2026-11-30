@@ -6,8 +6,8 @@ pub mod password_modal;
 pub mod settings_modal;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -191,12 +191,35 @@ pub fn toggle_card(
     let subtitle = subtitle.into();
     let cb_id = format!("{id:?}-cb");
     let cb = Checkbox::new(cb_id)
+        .w_full()
+        .gap(px(12.))
         .checked(checked)
+        .disabled(disabled)
+        .when(!disabled, |c| c.cursor_pointer())
         .on_click(move |val, window, cx| {
             if !disabled {
                 on_toggle(val, window, cx);
             }
-        });
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_WHITE))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme::TEXT_SLATE_400))
+                        .child(subtitle),
+                ),
+        );
 
     div()
         .id(id)
@@ -214,31 +237,7 @@ pub fn toggle_card(
                 .border_color(rgb(theme::BORDER_SLATE_800))
                 .hover(|h| h.border_color(rgb(theme::BORDER_SLATE_700)))
         })
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(12.))
-        .child(div().pt(px(2.)).child(cb))
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme::TEXT_WHITE))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme::TEXT_SLATE_400))
-                        .child(subtitle),
-                ),
-        )
+        .child(cb)
         .into_any_element()
 }
 
