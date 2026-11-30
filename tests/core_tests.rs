@@ -525,7 +525,9 @@ fn live_rdp_test_server_handshake_and_frames() {
 #[test]
 fn capture_screenshot_and_avi_recording() {
     use std::sync::Arc;
-    use windows_rdp_manager::services::capture::{SessionRecorder, save_screenshot_and_copy};
+    use windows_rdp_manager::services::capture::{
+        CaptureRegion, SessionRecorder, save_screenshot_and_copy,
+    };
 
     let dir = TempDir::new().unwrap();
     let (w, h) = (64u32, 48u32);
@@ -537,12 +539,44 @@ fn capture_screenshot_and_avi_recording() {
         px[3] = 255; // A
     }
 
-    let png_path = save_screenshot_and_copy(&bgra, w, h, "Servidor: Prod/01", dir.path()).unwrap();
+    // Tela inteira
+    let png_path =
+        save_screenshot_and_copy(&bgra, w, h, None, "Servidor: Prod/01", dir.path()).unwrap();
     assert!(png_path.exists());
-    let png_bytes = std::fs::read(&png_path).unwrap();
-    assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let decoded_full = image::open(&png_path).unwrap();
+    assert_eq!((decoded_full.width(), decoded_full.height()), (w, h));
 
-    let rec = SessionRecorder::start(Arc::new(bgra), w, h, "Servidor: Prod/01", dir.path()).unwrap();
+    // Área selecionada (recorte 32x20)
+    let region = CaptureRegion {
+        x: 10,
+        y: 8,
+        width: 32,
+        height: 20,
+    };
+    let crop_path = save_screenshot_and_copy(
+        &bgra,
+        w,
+        h,
+        Some(region),
+        "Servidor: Prod/01",
+        dir.path(),
+    )
+    .unwrap();
+    assert!(crop_path.exists());
+    let decoded_crop = image::open(&crop_path).unwrap();
+    assert_eq!((decoded_crop.width(), decoded_crop.height()), (32, 20));
+
+    // Gravação AVI recortada
+    let rec = SessionRecorder::start(
+        Arc::new(bgra),
+        w,
+        h,
+        Some(region),
+        "Servidor: Prod/01",
+        dir.path(),
+    )
+    .unwrap();
+    assert_eq!(rec.region(), Some(region));
     std::thread::sleep(std::time::Duration::from_millis(250));
     let (avi_path, frames) = rec.stop().unwrap();
     assert!(avi_path.exists());

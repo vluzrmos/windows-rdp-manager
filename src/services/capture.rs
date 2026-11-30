@@ -14,6 +14,58 @@ use image::{ColorType, ImageFormat, RgbaImage};
 const RECORDING_FPS: u32 = 10;
 const RECORDING_JPEG_QUALITY: u8 = 82;
 
+/// Região retangular em coordenadas reais do frame RDP (pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl CaptureRegion {
+    /// Ajusta a região para caber dentro de `(frame_w, frame_h)`.
+    pub fn clamped(self, frame_w: u32, frame_h: u32) -> Option<Self> {
+        if frame_w == 0 || frame_h == 0 || self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let x = self.x.min(frame_w.saturating_sub(1));
+        let y = self.y.min(frame_h.saturating_sub(1));
+        let max_w = frame_w.saturating_sub(x);
+        let max_h = frame_h.saturating_sub(y);
+        let width = self.width.min(max_w);
+        let height = self.height.min(max_h);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(Self { x, y, width, height })
+    }
+}
+
+fn crop_bgra(bgra: &[u8], frame_w: u32, frame_h: u32, region: CaptureRegion) -> Result<(Vec<u8>, u32, u32)> {
+    let r = region
+        .clamped(frame_w, frame_h)
+        .ok_or_else(|| anyhow!("Região de captura inválida"))?;
+    let expected = (frame_w as usize)
+        .checked_mul(frame_h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow!("Dimensões de frame inválidas"))?;
+    if bgra.len() < expected {
+        return Err(anyhow!("Frame incompleto para recorte"));
+    }
+
+    let src_stride = (frame_w as usize) * 4;
+    let dst_stride = (r.width as usize) * 4;
+    let mut out = vec![0u8; dst_stride * (r.height as usize)];
+    for row in 0..(r.height as usize) {
+        let src_off = ((r.y as usize) + row) * src_stride + (r.x as usize) * 4;
+        let dst_off = row * dst_stride;
+        out[dst_off..dst_off + dst_stride]
+            .copy_from_slice(&bgra[src_off..src_off + dst_stride]);
+    }
+    Ok((out, r.width, r.height))
+}
+
 /// Diretório padrão para capturas de tela e gravações de vídeo.
 pub fn default_capture_dir() -> PathBuf {
     if let Ok(profile) = std::env::var("USERPROFILE")
@@ -70,20 +122,29 @@ fn unique_capture_path(dir: &Path, prefix: &str, conn_name: &str, ext: &str) -> 
     dir.join(format!("{prefix}_{safe}_{ts}_{ms}.{ext}"))
 }
 
-/// Salva o frame BGRA como PNG no diretório configurado e copia a imagem para a
-/// área de transferência do Windows (`CF_DIB`).
+/// Salva o frame BGRA (ou sub-região) como PNG no diretório configurado e copia a
+/// imagem para a área de transferência do Windows (`CF_DIB`).
 pub fn save_screenshot_and_copy(
     bgra: &[u8],
     width: u32,
     height: u32,
+    region: Option<CaptureRegion>,
     conn_name: &str,
     dir: &Path,
 ) -> Result<PathBuf> {
-    let expected = (width as usize)
-        .checked_mul(height as usize)
+    let cropped;
+    let (src_bgra, out_w, out_h) = if let Some(r) = region {
+        cropped = crop_bgra(bgra, width, height, r)?;
+        (cropped.0.as_slice(), cropped.1, cropped.2)
+    } else {
+        (bgra, width, height)
+    };
+
+    let expected = (out_w as usize)
+        .checked_mul(out_h as usize)
         .and_then(|n| n.checked_mul(4))
         .ok_or_else(|| anyhow!("Dimensões de frame inválidas"))?;
-    if bgra.len() < expected || width == 0 || height == 0 {
+    if src_bgra.len() < expected || out_w == 0 || out_h == 0 {
         return Err(anyhow!("Frame vazio ou incompleto para captura de tela"));
     }
 
@@ -91,20 +152,23 @@ pub fn save_screenshot_and_copy(
         .with_context(|| format!("Não foi possível criar diretório {}", dir.display()))?;
 
     let mut rgba = vec![0u8; expected];
-    for (src, dst) in bgra[..expected].chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+    for (src, dst) in src_bgra[..expected]
+        .chunks_exact(4)
+        .zip(rgba.chunks_exact_mut(4))
+    {
         dst[0] = src[2]; // R
         dst[1] = src[1]; // G
         dst[2] = src[0]; // B
         dst[3] = 255;    // A
     }
 
-    let img = RgbaImage::from_raw(width, height, rgba)
+    let img = RgbaImage::from_raw(out_w, out_h, rgba)
         .ok_or_else(|| anyhow!("Falha ao montar imagem RGBA"))?;
     let path = unique_capture_path(dir, "screenshot", conn_name, "png");
     img.save_with_format(&path, ImageFormat::Png)
         .with_context(|| format!("Falha ao salvar PNG em {}", path.display()))?;
 
-    copy_bgra_to_clipboard(&bgra[..expected], width, height)?;
+    copy_bgra_to_clipboard(&src_bgra[..expected], out_w, out_h)?;
 
     Ok(path)
 }
@@ -215,6 +279,7 @@ pub struct SessionRecorder {
     latest: Arc<Mutex<SharedFrame>>,
     stop_flag: Arc<AtomicBool>,
     path: PathBuf,
+    region: Option<CaptureRegion>,
     worker: Option<JoinHandle<Result<u32>>>,
 }
 
@@ -223,12 +288,25 @@ impl SessionRecorder {
         initial_bgra: Arc<Vec<u8>>,
         width: u32,
         height: u32,
+        region: Option<CaptureRegion>,
         conn_name: &str,
         dir: &Path,
     ) -> Result<Self> {
         if width == 0 || height == 0 {
             return Err(anyhow!("Sem imagem disponível para iniciar gravação"));
         }
+        let clamped_region = match region {
+            Some(r) => Some(
+                r.clamped(width, height)
+                    .ok_or_else(|| anyhow!("Área selecionada inválida para gravação"))?,
+            ),
+            None => None,
+        };
+        let (out_w, out_h) = match clamped_region {
+            Some(r) => (r.width, r.height),
+            None => (width, height),
+        };
+
         fs::create_dir_all(dir)
             .with_context(|| format!("Não foi possível criar diretório {}", dir.display()))?;
 
@@ -248,13 +326,14 @@ impl SessionRecorder {
 
         let worker = thread::Builder::new()
             .name("rdp-recorder".to_string())
-            .spawn(move || record_avi_loop(file, width, height, latest_bg, stop_bg))
+            .spawn(move || record_avi_loop(file, out_w, out_h, clamped_region, latest_bg, stop_bg))
             .context("Falha ao iniciar thread de gravação")?;
 
         Ok(Self {
             latest,
             stop_flag,
             path,
+            region: clamped_region,
             worker: Some(worker),
         })
     }
@@ -270,6 +349,10 @@ impl SessionRecorder {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn region(&self) -> Option<CaptureRegion> {
+        self.region
     }
 
     /// Finaliza a gravação e garante que o cabeçalho/índice do AVI seja gravado.
@@ -302,12 +385,59 @@ fn bgra_to_rgb_fitted(
     src_h: u32,
     dst_w: u32,
     dst_h: u32,
+    region: Option<CaptureRegion>,
     rgb_out: &mut Vec<u8>,
 ) {
     let needed = (dst_w as usize) * (dst_h as usize) * 3;
     rgb_out.resize(needed, 0);
 
-    if src_w == dst_w && src_h == dst_h && bgra.len() >= (src_w as usize) * (src_h as usize) * 4 {
+    if src_w == 0 || src_h == 0 || bgra.len() < (src_w as usize) * (src_h as usize) * 4 {
+        rgb_out.fill(0);
+        return;
+    }
+
+    if let Some(r) = region {
+        let Some(clamped) = r.clamped(src_w, src_h) else {
+            rgb_out.fill(0);
+            return;
+        };
+        if clamped.width == dst_w && clamped.height == dst_h {
+            let src_stride = (src_w as usize) * 4;
+            let dst_stride = (dst_w as usize) * 3;
+            for row in 0..(dst_h as usize) {
+                let src_row_off = ((clamped.y as usize) + row) * src_stride + (clamped.x as usize) * 4;
+                let dst_row_off = row * dst_stride;
+                let src_slice = &bgra[src_row_off..src_row_off + (dst_w as usize) * 4];
+                let dst_slice = &mut rgb_out[dst_row_off..dst_row_off + dst_stride];
+                for (s, d) in src_slice.chunks_exact(4).zip(dst_slice.chunks_exact_mut(3)) {
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                }
+            }
+            return;
+        }
+        // Fallback se a resolução remota encolheu abaixo da região gravada
+        rgb_out.fill(0);
+        let copy_w = clamped.width.min(dst_w) as usize;
+        let copy_h = clamped.height.min(dst_h) as usize;
+        let src_stride = (src_w as usize) * 4;
+        let dst_stride = (dst_w as usize) * 3;
+        for row in 0..copy_h {
+            let src_row_off = ((clamped.y as usize) + row) * src_stride + (clamped.x as usize) * 4;
+            let dst_row_off = row * dst_stride;
+            let src_slice = &bgra[src_row_off..src_row_off + copy_w * 4];
+            let dst_slice = &mut rgb_out[dst_row_off..dst_row_off + copy_w * 3];
+            for (s, d) in src_slice.chunks_exact(4).zip(dst_slice.chunks_exact_mut(3)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+            }
+        }
+        return;
+    }
+
+    if src_w == dst_w && src_h == dst_h {
         for (src, dst) in bgra
             .chunks_exact(4)
             .zip(rgb_out.chunks_exact_mut(3))
@@ -319,12 +449,7 @@ fn bgra_to_rgb_fitted(
         return;
     }
 
-    if src_w == 0 || src_h == 0 || bgra.len() < (src_w as usize) * (src_h as usize) * 4 {
-        rgb_out.fill(0);
-        return;
-    }
-
-    // Nearest-neighbor resize caso a resolução remota mude durante a gravação
+    // Nearest-neighbor resize caso a resolução remota mude durante a gravação de tela inteira
     for dy in 0..dst_h {
         let sy = ((dy as u64) * (src_h as u64) / (dst_h as u64)) as usize;
         for dx in 0..dst_w {
@@ -347,6 +472,7 @@ fn record_avi_loop(
     file: File,
     width: u32,
     height: u32,
+    region: Option<CaptureRegion>,
     latest: Arc<Mutex<SharedFrame>>,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<u32> {
@@ -452,7 +578,7 @@ fn record_avi_loop(
 
         let cur_ptr = Arc::as_ptr(&frame_arc);
         if last_encoded_ptr != Some(cur_ptr) || cached_jpeg.is_empty() {
-            bgra_to_rgb_fitted(&frame_arc, fw, fh, width, height, &mut rgb_buf);
+            bgra_to_rgb_fitted(&frame_arc, fw, fh, width, height, region, &mut rgb_buf);
             cached_jpeg.clear();
             let mut enc = JpegEncoder::new_with_quality(&mut cached_jpeg, RECORDING_JPEG_QUALITY);
             enc.encode(&rgb_buf, width, height, ColorType::Rgb8.into())

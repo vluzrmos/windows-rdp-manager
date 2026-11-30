@@ -8,7 +8,10 @@ use gpui_kit::{
 
 use crate::platform::{AppEvent, window_control};
 use crate::services::ironrdp_session::SessionStatus;
-use crate::ui::rdp_session::{RdpSession, ToolbarButtonTone, toolbar_icon_button};
+use crate::ui::rdp_session::{
+    CaptureActionKind, CaptureMenuKind, RdpSession, ToolbarButtonTone, capture_menu_button,
+    toolbar_icon_button,
+};
 use crate::ui::theme;
 
 /// Native window title for a detached session (shown in Alt+Tab / taskbar).
@@ -121,6 +124,7 @@ impl DetachedSessionWindow {
         let is_disconnected = matches!(session.status, SessionStatus::Disconnected(_));
         let smart_sizing = session.smart_sizing;
         let is_recording = session.is_recording();
+        let open_capture_menu = session.open_capture_menu;
         let is_max = window_control::hwnd_from_window(window)
             .map(window_control::is_window_maximized)
             .unwrap_or(false);
@@ -174,16 +178,33 @@ impl DetachedSessionWindow {
                     .gap(px(4.))
                     .pr(px(4.))
                     .flex_shrink_0()
-                    .child(toolbar_icon_button(
+                    .child(capture_menu_button(
                         SharedString::from(format!("det-screenshot-{id}")),
                         IconName::Camera,
                         "Capturar tela (PNG + área de transferência)",
-                        ToolbarButtonTone::Normal,
+                        if open_capture_menu == Some(CaptureMenuKind::Screenshot) {
+                            ToolbarButtonTone::Active
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
+                        open_capture_menu == Some(CaptureMenuKind::Screenshot),
+                        "Tela inteira",
+                        "Selecionar área...",
                         cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| s.take_screenshot(cx));
+                            this.session
+                                .update(cx, |s, cx| s.toggle_capture_menu(CaptureMenuKind::Screenshot, cx));
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |s, cx| s.take_screenshot_with_region(None, cx));
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |s, cx| {
+                                s.begin_region_selection(CaptureActionKind::Screenshot, cx)
+                            });
                         }),
                     ))
-                    .child(toolbar_icon_button(
+                    .child(capture_menu_button(
                         SharedString::from(format!("det-record-{id}")),
                         if is_recording {
                             IconName::CircleStop
@@ -193,15 +214,30 @@ impl DetachedSessionWindow {
                         if is_recording {
                             "Parar gravação"
                         } else {
-                            "Iniciar gravação"
+                            "Gravar vídeo"
                         },
                         if is_recording {
                             ToolbarButtonTone::Recording
+                        } else if open_capture_menu == Some(CaptureMenuKind::Record) {
+                            ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
+                        !is_recording && open_capture_menu == Some(CaptureMenuKind::Record),
+                        "Gravar tela inteira",
+                        "Gravar área selecionada...",
                         cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| s.toggle_recording(cx));
+                            this.session
+                                .update(cx, |s, cx| s.toggle_capture_menu(CaptureMenuKind::Record, cx));
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.session
+                                .update(cx, |s, cx| s.start_recording_with_region(None, cx));
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |s, cx| {
+                                s.begin_region_selection(CaptureActionKind::Record, cx)
+                            });
                         }),
                     ))
                     .child(toolbar_icon_button(

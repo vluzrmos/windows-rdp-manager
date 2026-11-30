@@ -11,15 +11,15 @@ use gpui_kit::{
     AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, canvas, div,
-    img, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, canvas,
+    deferred, div, img, px, rgb,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use zeroize::Zeroizing;
 
 use crate::models::connection::RdpConnection;
 use crate::platform::{AppEvent, keyboard_hook, remote_cursor, window_control};
-use crate::services::capture::{self, SessionRecorder};
+use crate::services::capture::{self, CaptureRegion, SessionRecorder};
 use crate::services::ironrdp_session::{
     IronRdpHandle, RemotePointerUpdate, SessionEvent, SessionStatus, clamp_even_dimension,
     keystroke_to_rdp_input, resolve_initial_desktop_size, spawn_session,
@@ -30,6 +30,26 @@ use crate::ui::theme;
 const MAX_STALE_FRAMES: usize = 8;
 const ESTIMATED_PILL_WIDTH: f32 = 580.0;
 const PILL_EDGE_MARGIN: f32 = 8.0;
+const MIN_SELECTION_PX: f32 = 16.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureMenuKind {
+    Screenshot,
+    Record,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureActionKind {
+    Screenshot,
+    Record,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RegionSelectionState {
+    action: CaptureActionKind,
+    anchor_local: Option<(f32, f32)>,
+    current_local: Option<(f32, f32)>,
+}
 
 /// GPUI entity that owns a live embedded IronRDP session, its decoded video frame,
 /// input translation (mouse, keyboard, wheel, modifiers), and dynamic desktop resize.
@@ -56,6 +76,8 @@ pub struct RdpSession {
     recorder: Option<SessionRecorder>,
     capture_notice: Option<(String, bool)>,
     capture_notice_gen: u64,
+    pub open_capture_menu: Option<CaptureMenuKind>,
+    region_selection: Option<RegionSelectionState>,
 
     last_modifiers: Modifiers,
     resize_gen: u64,
@@ -105,6 +127,8 @@ impl RdpSession {
             recorder: None,
             capture_notice: None,
             capture_notice_gen: 0,
+            open_capture_menu: None,
+            region_selection: None,
             last_modifiers: Modifiers::default(),
             resize_gen: 0,
             last_requested_size: (0, 0),
@@ -205,6 +229,49 @@ impl RdpSession {
         self.recorder.is_some()
     }
 
+    pub fn toggle_capture_menu(&mut self, kind: CaptureMenuKind, cx: &mut Context<Self>) {
+        if kind == CaptureMenuKind::Record && self.recorder.is_some() {
+            self.open_capture_menu = None;
+            self.stop_recording_if_active(cx);
+            return;
+        }
+        if self.open_capture_menu == Some(kind) {
+            self.open_capture_menu = None;
+        } else {
+            self.open_capture_menu = Some(kind);
+        }
+        cx.notify();
+    }
+
+    pub fn close_capture_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open_capture_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn begin_region_selection(&mut self, action: CaptureActionKind, cx: &mut Context<Self>) {
+        self.open_capture_menu = None;
+        if self.last_frame_bgra.is_none() || self.frame_size.0 == 0 || self.frame_size.1 == 0 {
+            self.show_capture_notice("Aguardando imagem da sessão...", true, cx);
+            return;
+        }
+        keyboard_hook::clear_capture_for_session(&self.conn.id);
+        self.region_selection = Some(RegionSelectionState {
+            action,
+            anchor_local: None,
+            current_local: None,
+        });
+        self.sync_remote_cursor_to_hwnd(false);
+        cx.notify();
+    }
+
+    pub fn cancel_region_selection(&mut self, cx: &mut Context<Self>) {
+        if self.region_selection.take().is_some() {
+            self.sync_remote_cursor_to_hwnd(false);
+            cx.notify();
+        }
+    }
+
     fn show_capture_notice(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
         self.capture_notice_gen = self.capture_notice_gen.wrapping_add(1);
         let gen_id = self.capture_notice_gen;
@@ -225,8 +292,18 @@ impl RdpSession {
         .detach();
     }
 
-    /// Captura a tela atual da sessão, salva PNG no diretório configurado e copia para o clipboard.
+    /// Captura a tela inteira (ou sub-região) da sessão, salva PNG e copia para o clipboard.
     pub fn take_screenshot(&mut self, cx: &mut Context<Self>) {
+        self.take_screenshot_with_region(None, cx);
+    }
+
+    pub fn take_screenshot_with_region(
+        &mut self,
+        region: Option<CaptureRegion>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_capture_menu = None;
+        self.region_selection = None;
         let Some(frame_bgra) = self.last_frame_bgra.clone() else {
             self.show_capture_notice("Aguardando imagem da sessão...", true, cx);
             return;
@@ -243,7 +320,14 @@ impl RdpSession {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    capture::save_screenshot_and_copy(&frame_bgra, width, height, &conn_name, &dir)
+                    capture::save_screenshot_and_copy(
+                        &frame_bgra,
+                        width,
+                        height,
+                        region,
+                        &conn_name,
+                        &dir,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |session, cx| match res {
@@ -266,8 +350,14 @@ impl RdpSession {
         .detach();
     }
 
-    /// Inicia ou finaliza a gravação de vídeo (.avi) no diretório configurado.
-    pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+    /// Inicia gravação de vídeo (.avi) de tela inteira ou sub-região no diretório configurado.
+    pub fn start_recording_with_region(
+        &mut self,
+        region: Option<CaptureRegion>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_capture_menu = None;
+        self.region_selection = None;
         if self.recorder.is_some() {
             self.stop_recording_if_active(cx);
             return;
@@ -280,7 +370,7 @@ impl RdpSession {
         let conn_name = self.conn.name.clone();
         let dir = capture::resolve_capture_dir(&self.storage.get_settings().capture_dir);
 
-        match SessionRecorder::start(frame_bgra, width, height, &conn_name, &dir) {
+        match SessionRecorder::start(frame_bgra, width, height, region, &conn_name, &dir) {
             Ok(rec) => {
                 let name = rec
                     .path()
@@ -294,6 +384,10 @@ impl RdpSession {
                 self.show_capture_notice(format!("Erro ao iniciar gravação: {err}"), true, cx);
             }
         }
+    }
+
+    pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        self.start_recording_with_region(None, cx);
     }
 
     fn stop_recording_if_active(&mut self, cx: &mut Context<Self>) {
@@ -356,6 +450,8 @@ impl RdpSession {
             && self.viewport_hovered
             && !self.pill_hovered
             && self.pill_drag_start.is_none()
+            && self.region_selection.is_none()
+            && self.open_capture_menu.is_none()
     }
 
     fn sync_remote_cursor_to_hwnd(&self, with_update: bool) {
@@ -480,6 +576,77 @@ impl RdpSession {
         Some((rx, ry))
     }
 
+    fn viewport_image_layout(&self) -> Option<(f32, f32, f32, f32, f32)> {
+        let (fw_u32, fh_u32) = self.frame_size;
+        if fw_u32 == 0 || fh_u32 == 0 {
+            return None;
+        }
+        let bounds = self.canvas_bounds.get();
+        let bw = f32::from(bounds.size.width);
+        let bh = f32::from(bounds.size.height);
+        if bw <= 0.0 || bh <= 0.0 {
+            return None;
+        }
+        let fw = fw_u32 as f32;
+        let fh = fh_u32 as f32;
+        let scale = (bw / fw).min(bh / fh);
+        if scale <= 0.0 {
+            return None;
+        }
+        let render_w = fw * scale;
+        let render_h = fh * scale;
+        let off_x = (bw - render_w) * 0.5;
+        let off_y = (bh - render_h) * 0.5;
+        Some((scale, off_x, off_y, bw, bh))
+    }
+
+    fn viewport_local_to_remote_region(
+        &self,
+        a: (f32, f32),
+        b: (f32, f32),
+    ) -> Option<CaptureRegion> {
+        let (scale, off_x, off_y, _, _) = self.viewport_image_layout()?;
+        let (fw_u32, fh_u32) = self.frame_size;
+        let fw = fw_u32 as f32;
+        let fh = fh_u32 as f32;
+
+        let x0 = ((a.0.min(b.0) - off_x) / scale).floor().clamp(0.0, fw);
+        let y0 = ((a.1.min(b.1) - off_y) / scale).floor().clamp(0.0, fh);
+        let x1 = ((a.0.max(b.0) - off_x) / scale).ceil().clamp(0.0, fw);
+        let y1 = ((a.1.max(b.1) - off_y) / scale).ceil().clamp(0.0, fh);
+
+        let w = (x1 - x0).round() as u32;
+        let h = (y1 - y0).round() as u32;
+        if w < 8 || h < 8 {
+            return None;
+        }
+        CaptureRegion {
+            x: x0 as u32,
+            y: y0 as u32,
+            width: w,
+            height: h,
+        }
+        .clamped(fw_u32, fh_u32)
+    }
+
+    fn remote_region_to_viewport_rect(&self, region: CaptureRegion) -> Option<(f32, f32, f32, f32)> {
+        let (scale, off_x, off_y, _, _) = self.viewport_image_layout()?;
+        let left = off_x + (region.x as f32) * scale;
+        let top = off_y + (region.y as f32) * scale;
+        let width = (region.width as f32) * scale;
+        let height = (region.height as f32) * scale;
+        Some((left, top, width, height))
+    }
+
+    fn window_pos_to_viewport_local(&self, pos: Point<Pixels>) -> (f32, f32) {
+        let bounds = self.canvas_bounds.get();
+        let bw = f32::from(bounds.size.width).max(0.0);
+        let bh = f32::from(bounds.size.height).max(0.0);
+        let lx = (f32::from(pos.x) - f32::from(bounds.origin.x)).clamp(0.0, bw);
+        let ly = (f32::from(pos.y) - f32::from(bounds.origin.y)).clamp(0.0, bh);
+        (lx, ly)
+    }
+
     fn release_held_modifiers(&mut self) {
         let Some(handle) = &self.handle else {
             self.last_modifiers = Modifiers::default();
@@ -519,6 +686,19 @@ impl RdpSession {
             cx.notify();
             return;
         }
+        if self.region_selection.is_some() {
+            let local = self.window_pos_to_viewport_local(event.position);
+            if let Some(sel) = &mut self.region_selection
+                && sel.anchor_local.is_some()
+            {
+                sel.current_local = Some(local);
+                cx.notify();
+            }
+            return;
+        }
+        if self.open_capture_menu.is_some() {
+            return;
+        }
         let Some(handle) = &self.handle else { return };
         if let Some((x, y)) = self.map_to_remote(event.position) {
             handle.send_mouse_move(x, y);
@@ -526,12 +706,29 @@ impl RdpSession {
     }
 
     fn handle_mouse_down(
-        &self,
+        &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        if self.open_capture_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.region_selection.is_some() {
+            if event.button == MouseButton::Right {
+                self.cancel_region_selection(cx);
+            } else if event.button == MouseButton::Left {
+                let local = self.window_pos_to_viewport_local(event.position);
+                if let Some(sel) = &mut self.region_selection {
+                    sel.anchor_local = Some(local);
+                    sel.current_local = Some(local);
+                }
+                cx.notify();
+            }
+            return;
+        }
         if let Some(handle) = &self.handle
             && let Some(hwnd) = window_control::hwnd_from_window(window)
             && !matches!(self.status, SessionStatus::Disconnected(_))
@@ -549,11 +746,43 @@ impl RdpSession {
         }
     }
 
-    fn handle_mouse_up(&mut self, event: &MouseUpEvent) {
+    fn handle_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         if self.pill_drag_start.is_some() {
             if event.button == MouseButton::Left {
                 self.pill_drag_start = None;
                 self.sync_remote_cursor_to_hwnd(false);
+            }
+            return;
+        }
+        if self.region_selection.is_some() {
+            if event.button == MouseButton::Left {
+                let end_local = self.window_pos_to_viewport_local(event.position);
+                let sel_snapshot = self.region_selection;
+                if let Some(sel) = sel_snapshot
+                    && let Some(anchor) = sel.anchor_local
+                {
+                    let dx = (end_local.0 - anchor.0).abs();
+                    let dy = (end_local.1 - anchor.1).abs();
+                    if dx >= MIN_SELECTION_PX && dy >= MIN_SELECTION_PX {
+                        if let Some(region) = self.viewport_local_to_remote_region(anchor, end_local) {
+                            match sel.action {
+                                CaptureActionKind::Screenshot => {
+                                    self.take_screenshot_with_region(Some(region), cx);
+                                }
+                                CaptureActionKind::Record => {
+                                    self.start_recording_with_region(Some(region), cx);
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    // Arrasto muito pequeno: limpa seleção parcial e mantém modo ativo
+                    if let Some(cur) = &mut self.region_selection {
+                        cur.anchor_local = None;
+                        cur.current_local = None;
+                    }
+                    cx.notify();
+                }
             }
             return;
         }
@@ -564,6 +793,9 @@ impl RdpSession {
     }
 
     fn handle_scroll_wheel(&self, event: &ScrollEvent) {
+        if self.region_selection.is_some() || self.open_capture_menu.is_some() {
+            return;
+        }
         let Some(handle) = &self.handle else { return };
         let Some((x, y)) = self.map_to_remote(event.position) else {
             return;
@@ -612,11 +844,27 @@ impl RdpSession {
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key_lower = event.keystroke.key.to_ascii_lowercase();
+        if key_lower == "escape" {
+            if self.region_selection.is_some() {
+                self.cancel_region_selection(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.open_capture_menu.is_some() {
+                self.close_capture_menu(cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.region_selection.is_some() {
+            cx.stop_propagation();
+            return;
+        }
         if keyboard_hook::is_capturing_session(&self.conn.id) {
             cx.stop_propagation();
             return;
         }
-        let key_lower = event.keystroke.key.to_ascii_lowercase();
 
         // Intercept Ctrl+Alt+Break / Ctrl+Alt+Pause for fullscreen toggle.
         if event.keystroke.modifiers.control
@@ -720,16 +968,29 @@ impl RdpSession {
                     .items_center()
                     .gap(px(4.))
                     .flex_shrink_0()
-                    .child(toolbar_icon_button(
+                    .child(capture_menu_button(
                         SharedString::from(format!("screenshot-{conn_id}")),
                         IconName::Camera,
                         "Capturar tela (PNG + área de transferência)",
-                        ToolbarButtonTone::Normal,
+                        if self.open_capture_menu == Some(CaptureMenuKind::Screenshot) {
+                            ToolbarButtonTone::Active
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
+                        self.open_capture_menu == Some(CaptureMenuKind::Screenshot),
+                        "Tela inteira",
+                        "Selecionar área...",
                         cx.listener(|this, _, _, cx| {
-                            this.take_screenshot(cx);
+                            this.toggle_capture_menu(CaptureMenuKind::Screenshot, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.take_screenshot_with_region(None, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.begin_region_selection(CaptureActionKind::Screenshot, cx);
                         }),
                     ))
-                    .child(toolbar_icon_button(
+                    .child(capture_menu_button(
                         SharedString::from(format!("record-{conn_id}")),
                         if is_recording {
                             IconName::CircleStop
@@ -739,15 +1000,26 @@ impl RdpSession {
                         if is_recording {
                             "Parar gravação"
                         } else {
-                            "Iniciar gravação"
+                            "Gravar vídeo"
                         },
                         if is_recording {
                             ToolbarButtonTone::Recording
+                        } else if self.open_capture_menu == Some(CaptureMenuKind::Record) {
+                            ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
+                        !is_recording && self.open_capture_menu == Some(CaptureMenuKind::Record),
+                        "Gravar tela inteira",
+                        "Gravar área selecionada...",
                         cx.listener(|this, _, _, cx| {
-                            this.toggle_recording(cx);
+                            this.toggle_capture_menu(CaptureMenuKind::Record, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.start_recording_with_region(None, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.begin_region_selection(CaptureActionKind::Record, cx);
                         }),
                     ))
                     .child(toolbar_icon_button(
@@ -963,16 +1235,29 @@ impl RdpSession {
                             .h(px(16.))
                             .bg(rgb(theme::BORDER_SLATE_700)),
                     )
-                    .child(toolbar_icon_button(
+                    .child(capture_menu_button(
                         SharedString::from(format!("fs-screenshot-{conn_id}")),
                         IconName::Camera,
                         "Capturar tela (PNG + área de transferência)",
-                        ToolbarButtonTone::Normal,
+                        if self.open_capture_menu == Some(CaptureMenuKind::Screenshot) {
+                            ToolbarButtonTone::Active
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
+                        self.open_capture_menu == Some(CaptureMenuKind::Screenshot),
+                        "Tela inteira",
+                        "Selecionar área...",
                         cx.listener(|this, _, _, cx| {
-                            this.take_screenshot(cx);
+                            this.toggle_capture_menu(CaptureMenuKind::Screenshot, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.take_screenshot_with_region(None, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.begin_region_selection(CaptureActionKind::Screenshot, cx);
                         }),
                     ))
-                    .child(toolbar_icon_button(
+                    .child(capture_menu_button(
                         SharedString::from(format!("fs-record-{conn_id}")),
                         if is_recording {
                             IconName::CircleStop
@@ -982,15 +1267,26 @@ impl RdpSession {
                         if is_recording {
                             "Parar gravação"
                         } else {
-                            "Iniciar gravação"
+                            "Gravar vídeo"
                         },
                         if is_recording {
                             ToolbarButtonTone::Recording
+                        } else if self.open_capture_menu == Some(CaptureMenuKind::Record) {
+                            ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
+                        !is_recording && self.open_capture_menu == Some(CaptureMenuKind::Record),
+                        "Gravar tela inteira",
+                        "Gravar área selecionada...",
                         cx.listener(|this, _, _, cx| {
-                            this.toggle_recording(cx);
+                            this.toggle_capture_menu(CaptureMenuKind::Record, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.start_recording_with_region(None, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.begin_region_selection(CaptureActionKind::Record, cx);
                         }),
                     ))
                     .when(is_disconnected, |el| {
@@ -1065,6 +1361,8 @@ impl RdpSession {
 
         if self.focus_handle.is_focused(window)
             && window.is_window_active()
+            && self.region_selection.is_none()
+            && self.open_capture_menu.is_none()
             && !matches!(self.status, SessionStatus::Disconnected(_))
             && let Some(handle) = &self.handle
             && let Some(hwnd) = new_hwnd
@@ -1125,6 +1423,7 @@ impl RdpSession {
                     .min_h_0()
                     .overflow_hidden()
                     .bg(rgb(0x000000))
+                    .when(self.region_selection.is_some(), |s| s.cursor_crosshair())
                     .track_focus(&self.focus_handle)
                     .on_hover(cx.listener(|this, hovered: &bool, window, _| {
                         this.current_hwnd = window_control::hwnd_from_window(window);
@@ -1142,26 +1441,26 @@ impl RdpSession {
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseUpEvent, _, _| {
-                            this.handle_mouse_up(event);
+                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                            this.handle_mouse_up(event, cx);
                         }),
                     )
                     .on_mouse_up_out(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseUpEvent, _, _| {
-                            this.handle_mouse_up(event);
+                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                            this.handle_mouse_up(event, cx);
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Right,
-                        cx.listener(|this, event: &MouseUpEvent, _, _| {
-                            this.handle_mouse_up(event);
+                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                            this.handle_mouse_up(event, cx);
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Middle,
-                        cx.listener(|this, event: &MouseUpEvent, _, _| {
-                            this.handle_mouse_up(event);
+                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                            this.handle_mouse_up(event, cx);
                         }),
                     )
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
@@ -1289,6 +1588,19 @@ impl RdpSession {
                             ))
                         },
                     )
+                    .when_some(
+                        self.recorder.as_ref().and_then(|r| r.region()),
+                        |el, region| {
+                            if let Some(frame) = self.render_recording_region_frame(region) {
+                                el.child(frame)
+                            } else {
+                                el
+                            }
+                        },
+                    )
+                    .when_some(self.region_selection, |el, sel| {
+                        el.child(self.render_region_selection_overlay(sel, cx))
+                    })
                     .when(is_fullscreen, |el| el.child(self.render_fullscreen_pill(cx)))
                     .when_some(self.capture_notice.clone(), |el, (msg, is_err)| {
                         el.child(
@@ -1337,6 +1649,222 @@ impl RdpSession {
                                 .child(msg),
                         )
                     }),
+            )
+            .into_any_element()
+    }
+
+    /// Moldura vermelha sutil (4 faixas de 2px que não bloqueiam cliques) indicando
+    /// exatamente qual área está sendo gravada.
+    fn render_recording_region_frame(&self, region: CaptureRegion) -> Option<AnyElement> {
+        let (left, top, width, height) = self.remote_region_to_viewport_rect(region)?;
+        let border = theme::color_alpha(theme::ROSE_500, 0.85);
+        let t = 2.0_f32;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(t)).bg(border))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px((top + height - t).max(top)))
+                        .w(px(width))
+                        .h(px(t))
+                        .bg(border),
+                )
+                .child(div().absolute().left(px(left)).top(px(top)).w(px(t)).h(px(height)).bg(border))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px((left + width - t).max(left)))
+                        .top(px(top))
+                        .w(px(t))
+                        .h(px(height))
+                        .bg(border),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Overlay estilo Snipping Tool sobre o viewport para seleção de área.
+    fn render_region_selection_overlay(
+        &self,
+        sel: RegionSelectionState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bounds = self.canvas_bounds.get();
+        let vw = f32::from(bounds.size.width).max(1.0);
+        let vh = f32::from(bounds.size.height).max(1.0);
+        let mask_bg = theme::color_alpha(0x000000, 0.48);
+
+        let rect_opt = sel.anchor_local.zip(sel.current_local).map(|(a, b)| {
+            let x0 = a.0.min(b.0).clamp(0.0, vw);
+            let y0 = a.1.min(b.1).clamp(0.0, vh);
+            let x1 = a.0.max(b.0).clamp(0.0, vw);
+            let y1 = a.1.max(b.1).clamp(0.0, vh);
+            (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+        });
+
+        let remote_dims = sel
+            .anchor_local
+            .zip(sel.current_local)
+            .and_then(|(a, b)| self.viewport_local_to_remote_region(a, b));
+
+        let action = sel.action;
+        let mode_label = match action {
+            CaptureActionKind::Screenshot => "Capturar área: arraste para selecionar • Esc para cancelar",
+            CaptureActionKind::Record => "Gravar área: arraste para selecionar • Esc para cancelar",
+        };
+        let conn_id = self.conn.id.clone();
+
+        div()
+            .absolute()
+            .inset_0()
+            .when_none(&rect_opt, |el| el.bg(mask_bg))
+            .when_some(rect_opt, |el, (x, y, w, h)| {
+                let right_x = (x + w).min(vw);
+                let bottom_y = (y + h).min(vh);
+                let badge_y = if y >= 26.0 { y - 24.0 } else { (bottom_y + 4.0).min(vh - 22.0) };
+                el
+                    // 4 faixas escuras ao redor do retângulo selecionado
+                    .child(div().absolute().left(px(0.)).top(px(0.)).w(px(vw)).h(px(y)).bg(mask_bg))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(bottom_y))
+                            .w(px(vw))
+                            .h(px((vh - bottom_y).max(0.0)))
+                            .bg(mask_bg),
+                    )
+                    .child(div().absolute().left(px(0.)).top(px(y)).w(px(x)).h(px(h)).bg(mask_bg))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(right_x))
+                            .top(px(y))
+                            .w(px((vw - right_x).max(0.0)))
+                            .h(px(h))
+                            .bg(mask_bg),
+                    )
+                    // Borda azul destacando o retângulo selecionado
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .w(px(w.max(1.0)))
+                            .h(px(h.max(1.0)))
+                            .border_2()
+                            .border_color(rgb(theme::BLUE_400)),
+                    )
+                    // Badge com dimensões reais no servidor remoto
+                    .when_some(remote_dims, |el, r| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(x.min((vw - 96.0).max(0.0))))
+                                .top(px(badge_y))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(theme::color_alpha(theme::BG_SLATE_950, 0.9))
+                                .border_1()
+                                .border_color(rgb(theme::BLUE_500))
+                                .text_size(px(10.))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::TEXT_WHITE))
+                                .child(format!("{} × {}", r.width, r.height)),
+                        )
+                    })
+            })
+            // Barra de instruções no topo do viewport
+            .child(
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(theme::color_alpha(theme::BG_SLATE_900, 0.95))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SLATE_700))
+                            .shadow_lg()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                Icon::new(match action {
+                                    CaptureActionKind::Screenshot => IconName::Camera,
+                                    CaptureActionKind::Record => IconName::Video,
+                                })
+                                .size(px(13.))
+                                .text_color(rgb(theme::BLUE_400)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_SLATE_100))
+                                    .child(mode_label),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sel-full-{conn_id}")))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(5.))
+                                    .bg(rgb(theme::BLUE_600))
+                                    .hover(|s| s.bg(rgb(theme::BLUE_500)))
+                                    .text_size(px(11.))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT_WHITE))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| match action {
+                                        CaptureActionKind::Screenshot => {
+                                            this.take_screenshot_with_region(None, cx);
+                                        }
+                                        CaptureActionKind::Record => {
+                                            this.start_recording_with_region(None, cx);
+                                        }
+                                    }))
+                                    .child("Tela inteira"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sel-cancel-{conn_id}")))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(5.))
+                                    .bg(rgb(theme::BG_SLATE_800))
+                                    .hover(|s| s.bg(rgb(theme::BG_SLATE_700)))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER_SLATE_700))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::TEXT_SLATE_200))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_region_selection(cx);
+                                    }))
+                                    .child("Cancelar"),
+                            ),
+                    ),
             )
             .into_any_element()
     }
@@ -1428,6 +1956,109 @@ pub fn toolbar_icon_button(
         })
         .on_click(on_click)
         .child(Icon::new(icon).size(px(13.)).text_color(icon_color))
+        .into_any_element()
+}
+
+/// Botão de ícone da barra de sessão com mini-menu flutuante ("Tela inteira" / "Selecionar área...").
+#[allow(clippy::too_many_arguments)]
+pub fn capture_menu_button(
+    id: SharedString,
+    icon: IconName,
+    tooltip: impl Into<SharedString>,
+    tone: ToolbarButtonTone,
+    menu_open: bool,
+    full_label: &'static str,
+    area_label: &'static str,
+    on_toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    on_full: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    on_area: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let menu_id = SharedString::from(format!("{id}-menu"));
+    let full_id = SharedString::from(format!("{id}-full"));
+    let area_id = SharedString::from(format!("{id}-area"));
+
+    div()
+        .relative()
+        .child(toolbar_icon_button(id, icon, tooltip, tone, on_toggle))
+        .when(menu_open, move |el| {
+            el.child(
+                deferred(
+                    div()
+                        .id(menu_id)
+                        .absolute()
+                        .right(px(0.))
+                        .top(px(28.))
+                        .w(px(188.))
+                        .py(px(4.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme::BG_SLATE_900))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SLATE_700))
+                        .shadow_lg()
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .id(full_id)
+                                .px(px(10.))
+                                .py(px(7.))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_SLATE_200))
+                                .hover(|s| {
+                                    s.bg(rgb(theme::BG_SLATE_800))
+                                        .text_color(rgb(theme::TEXT_WHITE))
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(on_full)
+                                .child(
+                                    Icon::new(IconName::Maximize)
+                                        .size(px(13.))
+                                        .text_color(rgb(theme::TEXT_SLATE_400)),
+                                )
+                                .child(full_label),
+                        )
+                        .child(
+                            div()
+                                .id(area_id)
+                                .px(px(10.))
+                                .py(px(7.))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_SLATE_200))
+                                .hover(|s| {
+                                    s.bg(rgb(theme::BG_SLATE_800))
+                                        .text_color(rgb(theme::TEXT_WHITE))
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(on_area)
+                                .child(
+                                    Icon::new(IconName::ScanSquare)
+                                        .size(px(13.))
+                                        .text_color(rgb(theme::BLUE_400)),
+                                )
+                                .child(area_label),
+                        ),
+                )
+                .with_priority(10),
+            )
+        })
         .into_any_element()
 }
 
