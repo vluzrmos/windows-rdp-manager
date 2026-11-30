@@ -22,6 +22,8 @@ pub struct AppSettings {
     #[serde(default = "default_group")]
     pub default_group: String,
     #[serde(default)]
+    pub capture_dir: String,
+    #[serde(default)]
     pub master_password_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub salt: Option<String>,
@@ -41,6 +43,7 @@ impl Default for AppSettings {
             start_with_windows: false,
             confirm_before_delete: true,
             default_group: "Geral".to_string(),
+            capture_dir: String::new(),
             master_password_enabled: false,
             salt: None,
             password_verifier_hash: None,

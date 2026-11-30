@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -18,10 +19,12 @@ use zeroize::Zeroizing;
 
 use crate::models::connection::RdpConnection;
 use crate::platform::{AppEvent, keyboard_hook, remote_cursor, window_control};
+use crate::services::capture::{self, SessionRecorder};
 use crate::services::ironrdp_session::{
     IronRdpHandle, RemotePointerUpdate, SessionEvent, SessionStatus, clamp_even_dimension,
     keystroke_to_rdp_input, resolve_initial_desktop_size, spawn_session,
 };
+use crate::services::storage::StorageService;
 use crate::ui::theme;
 
 const MAX_STALE_FRAMES: usize = 8;
@@ -40,6 +43,7 @@ pub struct RdpSession {
 
     pub current_frame: Option<Arc<RenderImage>>,
     pub frame_size: (u32, u32),
+    last_frame_bgra: Option<Arc<Vec<u8>>>,
     frame_painted: bool,
     stale_frames: Vec<Arc<RenderImage>>,
 
@@ -47,6 +51,11 @@ pub struct RdpSession {
     pub handle: Option<IronRdpHandle>,
     pub focus_handle: FocusHandle,
     pub app_tx: async_channel::Sender<AppEvent>,
+    storage: Arc<StorageService>,
+
+    recorder: Option<SessionRecorder>,
+    capture_notice: Option<(String, bool)>,
+    capture_notice_gen: u64,
 
     last_modifiers: Modifiers,
     resize_gen: u64,
@@ -72,6 +81,7 @@ impl RdpSession {
     pub fn new(
         conn: RdpConnection,
         app_tx: async_channel::Sender<AppEvent>,
+        storage: Arc<StorageService>,
         cx: &mut Context<Self>,
     ) -> Self {
         let smart_sizing = conn.display.smart_sizing;
@@ -84,12 +94,17 @@ impl RdpSession {
             is_detached: false,
             current_frame: None,
             frame_size: (0, 0),
+            last_frame_bgra: None,
             frame_painted: false,
             stale_frames: Vec::new(),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             handle: None,
             focus_handle: cx.focus_handle(),
             app_tx,
+            storage,
+            recorder: None,
+            capture_notice: None,
+            capture_notice_gen: 0,
             last_modifiers: Modifiers::default(),
             resize_gen: 0,
             last_requested_size: (0, 0),
@@ -163,6 +178,7 @@ impl RdpSession {
     }
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.stop_recording_if_active(cx);
         keyboard_hook::clear_capture_for_session(&self.conn.id);
         self.last_pointer = RemotePointerUpdate::Default;
         remote_cursor::clear_for_session(&self.conn.id);
@@ -175,6 +191,7 @@ impl RdpSession {
     }
 
     pub fn sync_disconnect(&mut self) {
+        self.recorder.take();
         keyboard_hook::clear_capture_for_session(&self.conn.id);
         self.last_pointer = RemotePointerUpdate::Default;
         remote_cursor::clear_for_session(&self.conn.id);
@@ -182,6 +199,131 @@ impl RdpSession {
         if let Some(handle) = self.handle.take() {
             handle.force_abort();
         }
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    fn show_capture_notice(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+        self.capture_notice_gen = self.capture_notice_gen.wrapping_add(1);
+        let gen_id = self.capture_notice_gen;
+        self.capture_notice = Some((text.into(), is_error));
+        cx.notify();
+
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(3200))
+                .await;
+            let _ = this.update(cx, |session, cx| {
+                if session.capture_notice_gen == gen_id {
+                    session.capture_notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Captura a tela atual da sessão, salva PNG no diretório configurado e copia para o clipboard.
+    pub fn take_screenshot(&mut self, cx: &mut Context<Self>) {
+        let Some(frame_bgra) = self.last_frame_bgra.clone() else {
+            self.show_capture_notice("Aguardando imagem da sessão...", true, cx);
+            return;
+        };
+        let (width, height) = self.frame_size;
+        if width == 0 || height == 0 {
+            self.show_capture_notice("Aguardando imagem da sessão...", true, cx);
+            return;
+        }
+        let conn_name = self.conn.name.clone();
+        let dir = capture::resolve_capture_dir(&self.storage.get_settings().capture_dir);
+
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    capture::save_screenshot_and_copy(&frame_bgra, width, height, &conn_name, &dir)
+                })
+                .await;
+            let _ = this.update(cx, |session, cx| match res {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    session.show_capture_notice(
+                        format!("Screenshot salvo ({name}) e copiado"),
+                        false,
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    session.show_capture_notice(format!("Erro no screenshot: {err}"), true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Inicia ou finaliza a gravação de vídeo (.avi) no diretório configurado.
+    pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        if self.recorder.is_some() {
+            self.stop_recording_if_active(cx);
+            return;
+        }
+        let Some(frame_bgra) = self.last_frame_bgra.clone() else {
+            self.show_capture_notice("Aguardando imagem da sessão...", true, cx);
+            return;
+        };
+        let (width, height) = self.frame_size;
+        let conn_name = self.conn.name.clone();
+        let dir = capture::resolve_capture_dir(&self.storage.get_settings().capture_dir);
+
+        match SessionRecorder::start(frame_bgra, width, height, &conn_name, &dir) {
+            Ok(rec) => {
+                let name = rec
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                self.recorder = Some(rec);
+                self.show_capture_notice(format!("Gravando: {name}"), false, cx);
+            }
+            Err(err) => {
+                self.show_capture_notice(format!("Erro ao iniciar gravação: {err}"), true, cx);
+            }
+        }
+    }
+
+    fn stop_recording_if_active(&mut self, cx: &mut Context<Self>) {
+        let Some(rec) = self.recorder.take() else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { rec.stop() })
+                .await;
+            let _ = this.update(cx, |session, cx| match res {
+                Ok((path, _frames)) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    session.show_capture_notice(format!("Gravação salva: {name}"), false, cx);
+                }
+                Err(err) => {
+                    session.show_capture_notice(
+                        format!("Erro ao finalizar gravação: {err}"),
+                        true,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_smart_sizing(&mut self, cx: &mut Context<Self>) {
@@ -232,6 +374,7 @@ impl RdpSession {
     fn handle_session_event(&mut self, evt: SessionEvent, cx: &mut Context<Self>) {
         match evt {
             SessionEvent::Frame { bgra, width, height } => {
+                let raw_arc = Arc::new(bgra.clone());
                 if let Some(rgba_img) = RgbaImage::from_raw(width, height, bgra) {
                     let render_img = Arc::new(RenderImage::new(smallvec::smallvec![
                         ImageFrame::new(rgba_img)
@@ -243,6 +386,10 @@ impl RdpSession {
                             self.stale_frames.remove(0);
                         }
                         self.stale_frames.push(prev);
+                    }
+                    self.last_frame_bgra = Some(Arc::clone(&raw_arc));
+                    if let Some(rec) = &self.recorder {
+                        rec.update_frame(raw_arc, width, height);
                     }
                     self.frame_painted = false;
                     self.frame_size = (width, height);
@@ -258,6 +405,7 @@ impl RdpSession {
                 self.sync_remote_cursor_to_hwnd(true);
             }
             SessionEvent::Disconnected(reason) => {
+                self.stop_recording_if_active(cx);
                 self.handle = None;
                 self.last_pointer = RemotePointerUpdate::Default;
                 remote_cursor::clear_for_session(&self.conn.id);
@@ -526,6 +674,7 @@ impl RdpSession {
         let (dot_color, status_label) = status_badge_info(&self.status, self.frame_size);
         let is_disconnected = matches!(self.status, SessionStatus::Disconnected(_));
         let smart_sizing = self.smart_sizing;
+        let is_recording = self.is_recording();
 
         div()
             .h(px(36.))
@@ -569,23 +718,61 @@ impl RdpSession {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .flex_shrink_0()
-                    .child(toolbar_button(
+                    .child(toolbar_icon_button(
+                        SharedString::from(format!("screenshot-{conn_id}")),
+                        IconName::Camera,
+                        "Capturar tela (PNG + área de transferência)",
+                        ToolbarButtonTone::Normal,
+                        cx.listener(|this, _, _, cx| {
+                            this.take_screenshot(cx);
+                        }),
+                    ))
+                    .child(toolbar_icon_button(
+                        SharedString::from(format!("record-{conn_id}")),
+                        if is_recording {
+                            IconName::CircleStop
+                        } else {
+                            IconName::Video
+                        },
+                        if is_recording {
+                            "Parar gravação"
+                        } else {
+                            "Iniciar gravação"
+                        },
+                        if is_recording {
+                            ToolbarButtonTone::Recording
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_recording(cx);
+                        }),
+                    ))
+                    .child(toolbar_icon_button(
                         SharedString::from(format!("smart-sizing-{conn_id}")),
                         IconName::Monitor,
-                        if smart_sizing { "Ajustado" } else { "1:1 Auto" },
-                        smart_sizing,
+                        if smart_sizing {
+                            "Escala: Ajustado à janela"
+                        } else {
+                            "Escala: 1:1 (automático)"
+                        },
+                        if smart_sizing {
+                            ToolbarButtonTone::Active
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
                         cx.listener(|this, _, _, cx| {
                             this.toggle_smart_sizing(cx);
                         }),
                     ))
                     .when(is_disconnected, |el| {
-                        el.child(toolbar_button(
+                        el.child(toolbar_icon_button(
                             SharedString::from(format!("reconnect-{conn_id}")),
                             IconName::RefreshCw,
                             "Reconectar",
-                            false,
+                            ToolbarButtonTone::Normal,
                             cx.listener(|this, _, _, cx| {
                                 this.reconnect(cx);
                             }),
@@ -594,11 +781,11 @@ impl RdpSession {
                     .child({
                         let id = conn_id.clone();
                         let tx = self.app_tx.clone();
-                        toolbar_button(
+                        toolbar_icon_button(
                             SharedString::from(format!("fullscreen-{conn_id}")),
                             IconName::Maximize2,
                             "Tela cheia",
-                            false,
+                            ToolbarButtonTone::Normal,
                             move |_, _, _| {
                                 let _ = tx.try_send(AppEvent::ToggleSessionFullscreen(id.clone()));
                             },
@@ -607,11 +794,11 @@ impl RdpSession {
                     .child({
                         let id = conn_id.clone();
                         let tx = self.app_tx.clone();
-                        toolbar_button(
+                        toolbar_icon_button(
                             SharedString::from(format!("undock-{conn_id}")),
                             IconName::ExternalLink,
-                            "Desassociar",
-                            false,
+                            "Abrir em janela separada",
+                            ToolbarButtonTone::Normal,
                             move |_, _, _| {
                                 let _ = tx.try_send(AppEvent::UndockSession(id.clone()));
                             },
@@ -620,30 +807,15 @@ impl RdpSession {
                     .child({
                         let id = conn_id;
                         let tx = self.app_tx.clone();
-                        div()
-                            .id(SharedString::from(format!("close-session-{id}")))
-                            .h(px(24.))
-                            .px(px(8.))
-                            .rounded(px(5.))
-                            .bg(theme::color_alpha(theme::ROSE_600, 0.16))
-                            .hover(|s| s.bg(theme::color_alpha(theme::ROSE_600, 0.3)))
-                            .border_1()
-                            .border_color(theme::color_alpha(theme::ROSE_500, 0.35))
-                            .text_color(rgb(theme::ROSE_300))
-                            .text_size(px(11.))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, _, _| {
+                        toolbar_icon_button(
+                            SharedString::from(format!("close-session-{id}")),
+                            IconName::X,
+                            "Desconectar e fechar aba",
+                            ToolbarButtonTone::Danger,
+                            move |_, _, _| {
                                 let _ = tx.try_send(AppEvent::CloseSession(id.clone()));
-                            })
-                            .child(Icon::new(IconName::X).size(px(12.)).text_color(rgb(theme::ROSE_300)))
-                            .child("Desconectar")
+                            },
+                        )
                     }),
             )
             .into_any_element()
@@ -653,6 +825,7 @@ impl RdpSession {
         let conn_id = self.conn.id.clone();
         let is_detached = self.is_detached;
         let is_disconnected = matches!(self.status, SessionStatus::Disconnected(_));
+        let is_recording = self.is_recording();
         let (dot_color, _) = status_badge_info(&self.status, self.frame_size);
         let addr_label = format!("{}:{}", self.conn.host, self.conn.port);
         let tx_fs = self.app_tx.clone();
@@ -790,43 +963,73 @@ impl RdpSession {
                             .h(px(16.))
                             .bg(rgb(theme::BORDER_SLATE_700)),
                     )
+                    .child(toolbar_icon_button(
+                        SharedString::from(format!("fs-screenshot-{conn_id}")),
+                        IconName::Camera,
+                        "Capturar tela (PNG + área de transferência)",
+                        ToolbarButtonTone::Normal,
+                        cx.listener(|this, _, _, cx| {
+                            this.take_screenshot(cx);
+                        }),
+                    ))
+                    .child(toolbar_icon_button(
+                        SharedString::from(format!("fs-record-{conn_id}")),
+                        if is_recording {
+                            IconName::CircleStop
+                        } else {
+                            IconName::Video
+                        },
+                        if is_recording {
+                            "Parar gravação"
+                        } else {
+                            "Iniciar gravação"
+                        },
+                        if is_recording {
+                            ToolbarButtonTone::Recording
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_recording(cx);
+                        }),
+                    ))
                     .when(is_disconnected, |el| {
-                        el.child(toolbar_button(
+                        el.child(toolbar_icon_button(
                             SharedString::from(format!("fs-reconnect-{conn_id}")),
                             IconName::RefreshCw,
                             "Reconectar",
-                            false,
+                            ToolbarButtonTone::Normal,
                             cx.listener(|this, _, _, cx| {
                                 this.reconnect(cx);
                             }),
                         ))
                     })
-                    .child(toolbar_button(
+                    .child(toolbar_icon_button(
                         SharedString::from(format!("fs-min-{conn_id}")),
                         IconName::Minus,
-                        "Minimizar",
-                        false,
+                        "Minimizar janela",
+                        ToolbarButtonTone::Normal,
                         move |_, window, cx| {
                             keyboard_hook::clear_capture_for_session(&id_min);
                             window.minimize_window();
                             cx.stop_propagation();
                         },
                     ))
-                    .child(toolbar_button(
+                    .child(toolbar_icon_button(
                         SharedString::from(format!("fs-exit-{conn_id}")),
                         IconName::Minimize2,
                         "Sair da tela cheia",
-                        false,
+                        ToolbarButtonTone::Normal,
                         move |_, _, _| {
                             let _ = tx_fs.try_send(AppEvent::ToggleSessionFullscreen(id_fs.clone()));
                         },
                     ))
                     .when(is_detached, |el| {
-                        el.child(toolbar_button(
+                        el.child(toolbar_icon_button(
                             SharedString::from(format!("fs-redock-{conn_id}")),
                             IconName::ArrowDownLeft,
-                            "Voltar para o app",
-                            false,
+                            "Voltar para aba",
+                            ToolbarButtonTone::Normal,
                             move |_, _, _| {
                                 let _ = tx_dock.try_send(AppEvent::RedockSession(id_dock.clone()));
                             },
@@ -834,29 +1037,15 @@ impl RdpSession {
                     })
                     .child({
                         let id = id_close;
-                        div()
-                            .id(SharedString::from(format!("fs-close-{id}")))
-                            .h(px(24.))
-                            .px(px(8.))
-                            .rounded(px(5.))
-                            .bg(theme::color_alpha(theme::ROSE_600, 0.16))
-                            .hover(|s| s.bg(theme::color_alpha(theme::ROSE_600, 0.3)))
-                            .border_1()
-                            .border_color(theme::color_alpha(theme::ROSE_500, 0.35))
-                            .text_color(rgb(theme::ROSE_300))
-                            .text_size(px(11.))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, _, _| {
+                        toolbar_icon_button(
+                            SharedString::from(format!("fs-close-{id}")),
+                            IconName::X,
+                            "Desconectar e fechar sessão",
+                            ToolbarButtonTone::Danger,
+                            move |_, _, _| {
                                 let _ = tx_close.try_send(AppEvent::CloseSession(id.clone()));
-                            })
-                            .child(Icon::new(IconName::X).size(px(12.)).text_color(rgb(theme::ROSE_300)))
+                            },
+                        )
                     }),
             )
             .into_any_element()
@@ -1100,7 +1289,54 @@ impl RdpSession {
                             ))
                         },
                     )
-                    .when(is_fullscreen, |el| el.child(self.render_fullscreen_pill(cx))),
+                    .when(is_fullscreen, |el| el.child(self.render_fullscreen_pill(cx)))
+                    .when_some(self.capture_notice.clone(), |el, (msg, is_err)| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom(px(14.))
+                                .right(px(14.))
+                                .px(px(12.))
+                                .py(px(7.))
+                                .rounded(px(8.))
+                                .bg(if is_err {
+                                    theme::color_alpha(theme::ROSE_950, 0.94)
+                                } else {
+                                    theme::color_alpha(theme::BG_SLATE_900, 0.94)
+                                })
+                                .border_1()
+                                .border_color(if is_err {
+                                    rgb(theme::ROSE_500)
+                                } else {
+                                    rgb(theme::EMERALD_400)
+                                })
+                                .shadow_lg()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_xs()
+                                .text_color(if is_err {
+                                    rgb(theme::ROSE_300)
+                                } else {
+                                    rgb(theme::TEXT_SLATE_100)
+                                })
+                                .child(
+                                    Icon::new(if is_err {
+                                        IconName::CircleAlert
+                                    } else {
+                                        IconName::Check
+                                    })
+                                    .size(px(13.))
+                                    .text_color(if is_err {
+                                        rgb(theme::ROSE_400)
+                                    } else {
+                                        rgb(theme::EMERALD_400)
+                                    }),
+                                )
+                                .child(msg),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1130,61 +1366,68 @@ fn status_badge_info(status: &SessionStatus, frame_size: (u32, u32)) -> (u32, St
     }
 }
 
-fn toolbar_button(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarButtonTone {
+    Normal,
+    Active,
+    Danger,
+    Recording,
+}
+
+pub fn toolbar_icon_button(
     id: SharedString,
     icon: IconName,
-    label: &str,
-    active: bool,
+    tooltip: impl Into<SharedString>,
+    tone: ToolbarButtonTone,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    let tip: SharedString = tooltip.into();
+    let (bg, hover_bg, border, icon_color) = match tone {
+        ToolbarButtonTone::Normal => (
+            rgb(theme::BG_SLATE_800).into(),
+            rgb(theme::BG_SLATE_700).into(),
+            rgb(theme::BORDER_SLATE_700),
+            rgb(theme::TEXT_SLATE_300),
+        ),
+        ToolbarButtonTone::Active => (
+            theme::color_alpha(theme::BLUE_600, 0.25),
+            theme::color_alpha(theme::BLUE_600, 0.35),
+            rgb(theme::BLUE_500),
+            rgb(theme::BLUE_300),
+        ),
+        ToolbarButtonTone::Danger => (
+            theme::color_alpha(theme::ROSE_600, 0.16),
+            theme::color_alpha(theme::ROSE_600, 0.30),
+            theme::color_alpha(theme::ROSE_500, 0.35).into(),
+            rgb(theme::ROSE_300),
+        ),
+        ToolbarButtonTone::Recording => (
+            theme::color_alpha(theme::RED_600, 0.32),
+            theme::color_alpha(theme::RED_600, 0.45),
+            rgb(theme::ROSE_500),
+            rgb(theme::ROSE_400),
+        ),
+    };
+
     div()
         .id(id)
+        .w(px(28.))
         .h(px(24.))
-        .px(px(8.))
         .rounded(px(5.))
-        .bg(if active {
-            theme::color_alpha(theme::BLUE_600, 0.25)
-        } else {
-            rgb(theme::BG_SLATE_800).into()
-        })
-        .hover(|s| {
-            s.bg(if active {
-                theme::color_alpha(theme::BLUE_600, 0.35)
-            } else {
-                rgb(theme::BG_SLATE_700).into()
-            })
-        })
+        .bg(bg)
+        .hover(move |s| s.bg(hover_bg))
         .border_1()
-        .border_color(if active {
-            rgb(theme::BLUE_500)
-        } else {
-            rgb(theme::BORDER_SLATE_700)
-        })
-        .text_color(if active {
-            rgb(theme::BLUE_300)
-        } else {
-            rgb(theme::TEXT_SLATE_200)
-        })
-        .text_size(px(11.))
+        .border_color(border)
         .flex()
-        .flex_row()
         .items_center()
-        .gap(px(5.))
+        .justify_center()
         .cursor_pointer()
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
         .on_click(on_click)
-        .child(
-            Icon::new(icon)
-                .size(px(12.))
-                .text_color(if active {
-                    rgb(theme::BLUE_300)
-                } else {
-                    rgb(theme::TEXT_SLATE_300)
-                }),
-        )
-        .child(label.to_string())
+        .child(Icon::new(icon).size(px(13.)).text_color(icon_color))
         .into_any_element()
 }
 

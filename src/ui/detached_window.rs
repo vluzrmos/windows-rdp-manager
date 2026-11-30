@@ -3,13 +3,12 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
-    rgb,
+    Render, SharedString, Styled, Window, WindowControlArea, div, px, rgb,
 };
 
 use crate::platform::{AppEvent, window_control};
 use crate::services::ironrdp_session::SessionStatus;
-use crate::ui::rdp_session::RdpSession;
+use crate::ui::rdp_session::{RdpSession, ToolbarButtonTone, toolbar_icon_button};
 use crate::ui::theme;
 
 /// Native window title for a detached session (shown in Alt+Tab / taskbar).
@@ -121,6 +120,7 @@ impl DetachedSessionWindow {
         };
         let is_disconnected = matches!(session.status, SessionStatus::Disconnected(_));
         let smart_sizing = session.smart_sizing;
+        let is_recording = session.is_recording();
         let is_max = window_control::hwnd_from_window(window)
             .map(window_control::is_window_maximized)
             .unwrap_or(false);
@@ -174,31 +174,69 @@ impl DetachedSessionWindow {
                     .gap(px(4.))
                     .pr(px(4.))
                     .flex_shrink_0()
-                    .child(detached_btn(
+                    .child(toolbar_icon_button(
+                        SharedString::from(format!("det-screenshot-{id}")),
+                        IconName::Camera,
+                        "Capturar tela (PNG + área de transferência)",
+                        ToolbarButtonTone::Normal,
+                        cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |s, cx| s.take_screenshot(cx));
+                        }),
+                    ))
+                    .child(toolbar_icon_button(
+                        SharedString::from(format!("det-record-{id}")),
+                        if is_recording {
+                            IconName::CircleStop
+                        } else {
+                            IconName::Video
+                        },
+                        if is_recording {
+                            "Parar gravação"
+                        } else {
+                            "Iniciar gravação"
+                        },
+                        if is_recording {
+                            ToolbarButtonTone::Recording
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |s, cx| s.toggle_recording(cx));
+                        }),
+                    ))
+                    .child(toolbar_icon_button(
                         SharedString::from(format!("det-smart-{id}")),
                         IconName::Monitor,
-                        if smart_sizing { "Ajustado" } else { "1:1 Auto" },
-                        smart_sizing,
+                        if smart_sizing {
+                            "Escala: Ajustado à janela"
+                        } else {
+                            "Escala: 1:1 (automático)"
+                        },
+                        if smart_sizing {
+                            ToolbarButtonTone::Active
+                        } else {
+                            ToolbarButtonTone::Normal
+                        },
                         cx.listener(|this, _, _, cx| {
                             this.session.update(cx, |s, cx| s.toggle_smart_sizing(cx));
                         }),
                     ))
                     .when(is_disconnected, |el| {
-                        el.child(detached_btn(
+                        el.child(toolbar_icon_button(
                             SharedString::from(format!("det-reconnect-{id}")),
                             IconName::RefreshCw,
                             "Reconectar",
-                            false,
+                            ToolbarButtonTone::Normal,
                             cx.listener(|this, _, _, cx| {
                                 this.session.update(cx, |s, cx| s.reconnect(cx));
                             }),
                         ))
                     })
-                    .child(detached_btn(
+                    .child(toolbar_icon_button(
                         SharedString::from(format!("det-redock-{id}")),
                         IconName::ArrowDownLeft,
-                        "Voltar para o app",
-                        false,
+                        "Voltar para aba",
+                        ToolbarButtonTone::Normal,
                         cx.listener(|this, _, window, cx| {
                             this.reattaching = true;
                             let _ = this
@@ -208,11 +246,11 @@ impl DetachedSessionWindow {
                             cx.stop_propagation();
                         }),
                     ))
-                    .child(detached_btn(
+                    .child(toolbar_icon_button(
                         SharedString::from(format!("det-fullscreen-{id}")),
                         IconName::Maximize2,
                         "Tela cheia",
-                        false,
+                        ToolbarButtonTone::Normal,
                         cx.listener(|this, _, window, cx| {
                             this.toggle_fullscreen(window, cx);
                         }),
@@ -320,62 +358,4 @@ impl Render for DetachedSessionWindow {
             .when(!is_fullscreen, |el| el.child(self.render_titlebar(window, cx)))
             .child(div().flex_1().w_full().min_h_0().child(session_view))
     }
-}
-
-fn detached_btn(
-    id: SharedString,
-    icon: IconName,
-    label: &str,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .h(px(24.))
-        .px(px(8.))
-        .rounded(px(5.))
-        .bg(if active {
-            theme::color_alpha(theme::BLUE_600, 0.25)
-        } else {
-            rgb(theme::BG_SLATE_800).into()
-        })
-        .hover(|s| {
-            s.bg(if active {
-                theme::color_alpha(theme::BLUE_600, 0.35)
-            } else {
-                rgb(theme::BG_SLATE_700).into()
-            })
-        })
-        .border_1()
-        .border_color(if active {
-            rgb(theme::BLUE_500)
-        } else {
-            rgb(theme::BORDER_SLATE_700)
-        })
-        .text_color(if active {
-            rgb(theme::BLUE_300)
-        } else {
-            rgb(theme::TEXT_SLATE_200)
-        })
-        .text_size(px(11.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(5.))
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(on_click)
-        .child(
-            Icon::new(icon)
-                .size(px(12.))
-                .text_color(if active {
-                    rgb(theme::BLUE_300)
-                } else {
-                    rgb(theme::TEXT_SLATE_300)
-                }),
-        )
-        .child(label.to_string())
-        .into_any_element()
 }

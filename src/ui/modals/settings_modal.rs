@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use crate::models::{AppSettings, DEFAULT_RDP_PORT};
+use crate::services::capture;
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
     field_label, input_container, modal_backdrop, modal_header, primary_btn, secondary_btn,
@@ -26,6 +27,7 @@ pub struct SettingsModalState {
     pub start_with_windows: bool,
     pub confirm_before_delete: bool,
     pub default_group: Entity<InputState>,
+    pub capture_dir: Entity<InputState>,
 }
 
 impl SettingsModalState {
@@ -44,6 +46,13 @@ impl SettingsModalState {
             s.set_value(group_val, window, cx);
             s
         });
+        let default_cap_placeholder = capture::default_capture_dir().to_string_lossy().to_string();
+        let cap_val = settings.capture_dir.trim().to_string();
+        let capture_dir = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder(default_cap_placeholder);
+            s.set_value(cap_val, window, cx);
+            s
+        });
 
         Self {
             auto_check_ping: settings.auto_check_ping,
@@ -59,6 +68,7 @@ impl SettingsModalState {
             start_with_windows: settings.start_with_windows,
             confirm_before_delete: settings.confirm_before_delete,
             default_group,
+            capture_dir,
         }
     }
 }
@@ -306,6 +316,94 @@ pub fn render_settings_modal(
                         .bordered(false)
                         .into_any_element(),
                 )),
+        )
+        // Capturas e Gravações
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(field_label("Diretório de Screenshots e Gravações"))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(input_container(
+                            Input::new(&state.capture_dir)
+                                .appearance(false)
+                                .bordered(false)
+                                .into_any_element(),
+                        )))
+                        .child(
+                            div()
+                                .id("sett-pick-capture-dir")
+                                .px(px(12.))
+                                .py(px(8.))
+                                .rounded(px(8.))
+                                .bg(rgb(theme::BG_SLATE_800))
+                                .hover(|s| {
+                                    s.bg(rgb(theme::BG_SLATE_700))
+                                        .text_color(rgb(theme::TEXT_WHITE))
+                                })
+                                .border_1()
+                                .border_color(rgb(theme::BORDER_SLATE_700))
+                                .text_xs()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(rgb(theme::TEXT_SLATE_200))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let window_handle = window.window_handle();
+                                    let current = this
+                                        .settings_modal
+                                        .as_ref()
+                                        .map(|m| m.capture_dir.read(cx).value().to_string())
+                                        .unwrap_or_default();
+                                    let start_dir = capture::resolve_capture_dir(&current);
+                                    let mut dialog =
+                                        rfd::AsyncFileDialog::new().set_parent(window);
+                                    if start_dir.is_dir() {
+                                        dialog = dialog.set_directory(&start_dir);
+                                    }
+                                    cx.spawn(async move |this, cx| {
+                                        let Some(folder) = dialog.pick_folder().await else {
+                                            return;
+                                        };
+                                        let chosen = folder.path().to_string_lossy().to_string();
+                                        let _ = cx.update_window(window_handle, |_, window, cx| {
+                                            let _ = this.update(cx, |app, cx| {
+                                                if let Some(m) = &mut app.settings_modal {
+                                                    m.capture_dir.update(cx, |s, cx| {
+                                                        s.set_value(chosen, window, cx)
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            });
+                                        });
+                                    })
+                                    .detach();
+                                }))
+                                .child(Icon::new(IconName::FolderOpen).size(px(14.)))
+                                .child("Pasta..."),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme::TEXT_SLATE_400))
+                        .child("Screenshots são salvos aqui (PNG) e copiados para a área de transferência. Gravações (.avi) são salvas somente nesta pasta."),
+                ),
         )
         .child(
             div()

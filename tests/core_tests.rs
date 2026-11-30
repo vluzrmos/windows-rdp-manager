@@ -521,3 +521,36 @@ fn live_rdp_test_server_handshake_and_frames() {
         eprintln!("[rdp-test] saved frame PNG to {path}");
     }
 }
+
+#[test]
+fn capture_screenshot_and_avi_recording() {
+    use std::sync::Arc;
+    use windows_rdp_manager::services::capture::{SessionRecorder, save_screenshot_and_copy};
+
+    let dir = TempDir::new().unwrap();
+    let (w, h) = (64u32, 48u32);
+    let mut bgra = vec![0u8; (w * h * 4) as usize];
+    for px in bgra.chunks_exact_mut(4) {
+        px[0] = 200; // B
+        px[1] = 100; // G
+        px[2] = 50;  // R
+        px[3] = 255; // A
+    }
+
+    let png_path = save_screenshot_and_copy(&bgra, w, h, "Servidor: Prod/01", dir.path()).unwrap();
+    assert!(png_path.exists());
+    let png_bytes = std::fs::read(&png_path).unwrap();
+    assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+    let rec = SessionRecorder::start(Arc::new(bgra), w, h, "Servidor: Prod/01", dir.path()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let (avi_path, frames) = rec.stop().unwrap();
+    assert!(avi_path.exists());
+    assert!(frames >= 2, "esperava ao menos 2 frames gravados, obteve {frames}");
+
+    let avi_bytes = std::fs::read(&avi_path).unwrap();
+    assert_eq!(&avi_bytes[..4], b"RIFF");
+    assert_eq!(&avi_bytes[8..12], b"AVI ");
+    assert!(avi_bytes.windows(4).any(|w| w == b"MJPG"));
+    assert!(avi_bytes.windows(4).any(|w| w == b"idx1"));
+}

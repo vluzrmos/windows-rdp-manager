@@ -669,7 +669,9 @@ impl RdpManagerApp {
             resolved
         };
 
-        let session = cx.new(|cx| RdpSession::new(conn.clone(), self.app_tx.clone(), cx));
+        let session = cx.new(|cx| {
+            RdpSession::new(conn.clone(), self.app_tx.clone(), self.storage.clone(), cx)
+        });
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         self.sessions.insert(conn.id.clone(), session.clone());
         self.connecting_ids.insert(conn.id.clone());
@@ -1132,6 +1134,7 @@ impl RdpManagerApp {
         } else {
             grp
         };
+        updated.capture_dir = modal.capture_dir.read(cx).value().trim().to_string();
 
         if updated.start_with_windows != prev_autostart
             && let Err(err) = autostart::set_start_with_windows(updated.start_with_windows)
