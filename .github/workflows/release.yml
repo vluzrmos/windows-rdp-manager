@@ -43,8 +43,26 @@ jobs:
           shared-key: release
           save-if: false
 
+      - name: Configure fast linker (lld-link)
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$($lld.Source ?? $lld.FullName)" >> $env:GITHUB_ENV
+          }
+
       - name: Build release binaries
-        run: cargo build --release
+        shell: pwsh
+        run: |
+          cargo metadata --offline --locked --format-version 1 *> $null
+          if ($LASTEXITCODE -eq 0) {
+            cargo build --release --locked --offline
+          } else {
+            cargo build --release --locked
+          }
 
       - name: Determine Release Tag, Build Installer & Package Portable ZIP
         id: release_pkg

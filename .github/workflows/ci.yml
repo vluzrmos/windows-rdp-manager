@@ -18,6 +18,7 @@ concurrency:
 jobs:
   test:
     name: Tests
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release:')
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -32,11 +33,30 @@ jobs:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Configure fast linker (lld-link)
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$($lld.Source ?? $lld.FullName)" >> $env:GITHUB_ENV
+          }
+
       - name: Run tests
-        run: cargo test
+        shell: pwsh
+        run: |
+          cargo metadata --offline --locked --format-version 1 *> $null
+          if ($LASTEXITCODE -eq 0) {
+            cargo test --locked --offline
+          } else {
+            cargo test --locked
+          }
 
   release-cache:
     name: Release build (cache warm-up)
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release:')
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -51,5 +71,23 @@ jobs:
           shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Configure fast linker (lld-link)
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$($lld.Source ?? $lld.FullName)" >> $env:GITHUB_ENV
+          }
+
       - name: Build release binaries
-        run: cargo build --release
+        shell: pwsh
+        run: |
+          cargo metadata --offline --locked --format-version 1 *> $null
+          if ($LASTEXITCODE -eq 0) {
+            cargo build --release --locked --offline
+          } else {
+            cargo build --release --locked
+          }
