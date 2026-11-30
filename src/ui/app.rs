@@ -8,8 +8,8 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, px, rgb, size,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, px, rgb, size,
 };
 
 use crate::models::{
@@ -26,7 +26,7 @@ use crate::ui::connection_grid::{
     filter_and_sort_connections, render_connection_grid, render_empty_state,
 };
 use crate::ui::connection_list::render_connection_list;
-use crate::ui::detached_window::DetachedSessionWindow;
+use crate::ui::detached_window::{DetachedSessionWindow, session_window_title};
 use crate::ui::header::render_header;
 use crate::ui::rdp_session::RdpSession;
 use crate::ui::tab_bar::render_tab_bar;
@@ -550,6 +550,7 @@ impl RdpManagerApp {
         cx: &mut Context<Self>,
     ) {
         let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
+        let title = session_window_title(&session.read(cx).conn);
         let options = WindowOptions {
             window_bounds: Some(if start_fullscreen {
                 WindowBounds::Fullscreen(bounds)
@@ -559,6 +560,10 @@ impl RdpManagerApp {
             window_min_size: Some(size(px(640.), px(420.))),
             show: true,
             focus: true,
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..TitleBar::title_bar_options()
+            }),
             ..TitleBar::window_options()
         };
         let session_id = id.to_string();

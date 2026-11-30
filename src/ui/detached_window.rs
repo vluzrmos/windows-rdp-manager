@@ -12,6 +12,11 @@ use crate::services::ironrdp_session::SessionStatus;
 use crate::ui::rdp_session::RdpSession;
 use crate::ui::theme;
 
+/// Native window title for a detached session (shown in Alt+Tab / taskbar).
+pub fn session_window_title(conn: &crate::models::RdpConnection) -> String {
+    format!("{} ({}:{})", conn.name, conn.host, conn.port)
+}
+
 /// Standalone GPUI window hosting a single undocked `RdpSession`.
 /// Closing via "Voltar para o app" re-docks the live session without disconnecting;
 /// closing via the window X button terminates the session.
@@ -21,6 +26,7 @@ pub struct DetachedSessionWindow {
     pub is_fullscreen: bool,
     pub reattaching: bool,
     pub app_tx: async_channel::Sender<AppEvent>,
+    native_title: String,
 }
 
 impl DetachedSessionWindow {
@@ -53,12 +59,16 @@ impl DetachedSessionWindow {
         let focus = session.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
 
+        let native_title = session_window_title(&session.read(cx).conn);
+        window.set_window_title(&native_title);
+
         Self {
             session_id,
             session,
             is_fullscreen: start_fullscreen,
             reattaching: false,
             app_tx,
+            native_title,
         }
     }
 
@@ -290,6 +300,13 @@ impl DetachedSessionWindow {
 
 impl Render for DetachedSessionWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Mantém o título nativo em sincronia caso a conexão seja editada.
+        let title = session_window_title(&self.session.read(cx).conn);
+        if title != self.native_title {
+            window.set_window_title(&title);
+            self.native_title = title;
+        }
+
         let is_fullscreen = self.session.read(cx).is_fullscreen;
         let session_view = self
             .session
