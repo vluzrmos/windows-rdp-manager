@@ -63,6 +63,8 @@ pub fn render_connection_list(
             let conn_pwd = (*conn).clone();
             let conn_del_id = conn.id.clone();
             let has_password = conn.has_password.unwrap_or(false);
+            let is_connecting = app.connecting_ids.contains(&conn.id);
+            let is_session_open = app.sessions.contains_key(&conn.id);
 
             div()
                 .id(("list-row", idx))
@@ -256,7 +258,13 @@ pub fn render_connection_list(
                                     this.connect_by_id(&conn_id_connect, window, cx);
                                 }))
                                 .child(Icon::new(IconName::Play).size(px(10.)))
-                                .child("Conectar"),
+                                .child(if is_connecting {
+                                    "Iniciando..."
+                                } else if is_session_open {
+                                    "Focar"
+                                } else {
+                                    "Conectar"
+                                }),
                         )
                         .child(
                             div()

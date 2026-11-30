@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::models::{AppSettings, ExportData, LaunchMode, RdpConnection};
+use crate::models::{AppSettings, ExportData, RdpConnection};
 use crate::services::crypto;
 
 pub struct StorageService {
@@ -278,21 +278,14 @@ impl StorageService {
         let Ok(raw) = fs::read_to_string(&file) else {
             return AppSettings::default();
         };
-        let Ok(mut saved) = serde_json::from_str::<AppSettings>(&raw) else {
+        let Ok(saved) = serde_json::from_str::<AppSettings>(&raw) else {
             return AppSettings::default();
         };
-
-        // Migração: o cliente embutido passou a ser o modo padrão (versão 2)
-        if saved.launch_mode_version.unwrap_or(1) < 2 {
-            saved.default_launch_mode = LaunchMode::Embedded;
-        }
-        saved.launch_mode_version = Some(2);
         saved
     }
 
-    pub fn save_settings(&self, mut settings: AppSettings) -> Result<AppSettings> {
+    pub fn save_settings(&self, settings: AppSettings) -> Result<AppSettings> {
         let _guard = self.io_lock.lock().unwrap();
-        settings.launch_mode_version = Some(2);
         let json = serde_json::to_string_pretty(&settings)?;
         self.write_atomic(&self.settings_file(), &json)?;
         Ok(settings)

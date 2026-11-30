@@ -13,32 +13,12 @@ pub enum ScreenMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum LaunchMode {
+pub enum AutoConnectMode {
     #[default]
-    Embedded,
-    Direct,
-    RdpFile,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ConnectionLaunchMode {
-    #[default]
-    Default,
-    Embedded,
-    Direct,
-    RdpFile,
-}
-
-impl ConnectionLaunchMode {
-    pub fn resolve(self, global_default: LaunchMode) -> LaunchMode {
-        match self {
-            Self::Default => global_default,
-            Self::Embedded => LaunchMode::Embedded,
-            Self::Direct => LaunchMode::Direct,
-            Self::RdpFile => LaunchMode::RdpFile,
-        }
-    }
+    ProfileDefault,
+    Tab,
+    Fullscreen,
+    Detached,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,8 +179,10 @@ pub struct RdpConnection {
     pub experience: RdpExperience,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway: Option<RdpGateway>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_mode: Option<ConnectionLaunchMode>,
+    #[serde(default)]
+    pub auto_connect: bool,
+    #[serde(default)]
+    pub auto_connect_mode: AutoConnectMode,
 }
 
 impl RdpConnection {
