@@ -82,6 +82,7 @@ pub struct RdpManagerApp {
     pub ping_results: HashMap<String, PingResult>,
     pub is_checking_ping: bool,
     pub open_card_menu_id: Option<String>,
+    pub hovered_card_menu_id: Option<String>,
 
     // Modals
     pub connection_modal: Option<ConnectionModalState>,
@@ -149,6 +150,7 @@ impl RdpManagerApp {
             ping_results: HashMap::new(),
             is_checking_ping: false,
             open_card_menu_id: None,
+            hovered_card_menu_id: None,
             connection_modal: None,
             password_modal: None,
             export_import_modal: None,
@@ -1108,6 +1110,20 @@ impl RdpManagerApp {
         }
     }
 
+    pub fn close_card_menu(&mut self) {
+        self.open_card_menu_id = None;
+        self.hovered_card_menu_id = None;
+    }
+
+    pub fn has_open_modal(&self) -> bool {
+        self.connection_modal.is_some()
+            || self.password_modal.is_some()
+            || self.export_import_modal.is_some()
+            || self.settings_modal.is_some()
+            || self.is_about_open
+            || self.connection_to_delete.is_some()
+    }
+
     fn close_top_modal(&mut self, cx: &mut Context<Self>) {
         if self.connection_to_delete.is_some() {
             self.connection_to_delete = None;
@@ -1122,7 +1138,7 @@ impl RdpManagerApp {
         } else if self.connection_modal.is_some() {
             self.connection_modal = None;
         } else if self.open_card_menu_id.is_some() {
-            self.open_card_menu_id = None;
+            self.close_card_menu();
         }
         cx.notify();
     }
@@ -1193,7 +1209,7 @@ impl Render for RdpManagerApp {
             }))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.open_card_menu_id.is_some() {
-                    this.open_card_menu_id = None;
+                    this.close_card_menu();
                     cx.notify();
                 }
             }))

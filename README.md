@@ -1,6 +1,6 @@
 # 🖥️ Windows RDP Manager
 
-Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis de Área de Trabalho Remota (**RDP**) no Windows, com cliente RDP embutido (`RdpHost.exe` / ActiveX `mstscax.dll`) e integração nativa ao **`mstsc.exe`**.
+Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis de Área de Trabalho Remota (**RDP**) no Windows, com cliente RDP embutido em Rust puro (**IronRDP**) em abas e janelas desassociadas — em um único executável, sem depender de `mstsc.exe` ou runtimes externos.
 
 ![Dashboard Principal - Windows RDP Manager](docs/screenshots/01-dashboard-grid.png)
 
@@ -11,9 +11,8 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 1. **Windows DPAPI (Data Protection API)**:
    - Todas as senhas salvas em `%APPDATA%\windows-rdp-manager\connections.json` são criptografadas em repouso utilizando exclusivamente a Win32 DPAPI (`CryptProtectData` com `CRYPTPROTECT_UI_FORBIDDEN`).
    - A chave de criptografia é vinculada à sua conta de usuário do Windows e ao hardware da máquina. Para migrar senhas da versão v1 (Electron), utilize **Backup & Exportar (`.rdpbackup`)** antes de importar na versão atual.
-2. **Cliente Embutido em Memória & Credential Manager (`CredWriteW`)**:
-   - No modo **Cliente Embutido** (padrão), a senha é entregue ao controle ActiveX (`mstscax.dll`) em memória via stdin JSON sem passar pelo Credential Manager nem pela linha de comando.
-   - Nos modos `mstsc.exe /v` e `.rdp`, a credencial temporária (`TERMSRV/<host>`) é gravada com persistência de sessão (`CRED_PERSIST_SESSION`) via `CredWriteW` nativo em Rust e removida automaticamente (`CredDeleteW`) quando a última sessão é encerrada.
+2. **Credenciais Apenas em Memória (IronRDP)**:
+   - As senhas descriptografadas são mantidas exclusivamente em memória (limpas com `zeroize` ao encerrar a sessão) e entregues diretamente ao cliente **IronRDP** (TLS / CredSSP NLA), sem gravar no Windows Credential Manager, sem exposição em linha de comando e sem gerar arquivos `.rdp` temporários.
 3. **Backup e Exportação com Senha Mestra (AES-256-GCM + PBKDF2)**:
    - Exportação e importação `.rdpbackup` com chave derivada por PBKDF2-HMAC-SHA256 (100.000 iterações) e cifra autenticada AES-256-GCM.
 
@@ -21,31 +20,37 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 
 ## 🚀 Funcionalidades
 
-- ⚡ **Três Modos de Conexão**:
-  - **Cliente Embutido (`RdpHost.exe`)**: janela própria escura com barra de controles, tela cheia, smart sizing e redimensionamento dinâmico.
-  - **Linha de Comando Direta (`mstsc.exe /v`)**: abertura direta sem aviso de arquivo `.rdp` não assinado (usado também automaticamente quando múltiplos monitores estão habilitados).
-  - **Arquivo de Perfil (`.rdp`)**: geração temporária com suporte a redirecionamentos avançados e remoção automática ao sair.
+- ⚡ **Cliente RDP Embutido em Abas (IronRDP)**:
+  - Múltiplas sessões simultâneas em abas dentro do próprio aplicativo, com barra de controles (Smart Sizing, Reconectar, Tela Cheia, Desassociar e Desconectar).
+  - **Janelas Desassociadas e Tela Cheia Nativa**: desassocie qualquer sessão para uma janela independente ou abra em tela cheia com barra flutuante arrastável (exibindo status, nome, `host:porta`, Minimizar e controles rápidos).
+- ⌨️ **Entrada, Cursor e Área de Transferência Nativos**:
+  - Repasse de atalhos do sistema (`Win`, `Alt+Tab`, `Ctrl`, `Alt`) para a sessão remota via hook `WH_KEYBOARD_LL` quando em foco.
+  - Cursor remoto nativo (`HCURSOR`) atualizado dinamicamente pelo servidor.
+  - Clipboard bidirecional (texto, imagens e arquivos entre host e sessão remota), redirecionamento de áudio e suporte a `RDPDR` (unidades/impressoras).
 - 🎯 **Verificador de Porta TCP (Ping 3389)**: teste em lote concorrente, manual (`F5`) ou periódico configurável.
-- 🖥️ **Configurações Avançadas de Tela**: Tela Cheia, resoluções predefinidas, Smart Sizing, múltiplos monitores (`/multimon`) e profundidade de cor.
+- 🖥️ **Configurações de Tela e Auto-conexão**: Tela Cheia, janela/aba, resoluções personalizadas, Smart Sizing, redimensionamento dinâmico, profundidade de cor e auto-conexão ao iniciar o app.
 - 📁 **Organização por Grupos, Favoritos e Tags**: categorização, busca instantânea (`Ctrl + K`), visão em Grade de Cards ou Tabela Densa.
 - 🔔 **Bandeja do Sistema e Jump List**: minimização/fechamento para a bandeja, menu dinâmico de recentes e conexões, inicialização com o Windows (`--hidden`), instância única via Mutex/Named Pipe e Jump List nativa da barra de tarefas.
-- 🛡️ **Sessão Administrativa (`/admin`) e RD Gateway**.
+- 🌐 **RD Gateway e Domínio**: suporte a conexão via Remote Desktop Gateway e autenticação com domínio.
 
 ---
 
 ## 🛠️ Arquitetura e Requisitos
 
-- **Interface e Core (Rust + GPUI)**: `src/` usa `gpui-kit` (GPUI com renderização DirectX/DirectWrite), chamadas Win32/COM via crate `windows`, `tray-icon` e `rfd`.
-- **Host RDP Embutido (C# / .NET Framework 4.x)**: `native/RdpHost/` contém exclusivamente o host WinForms/ActiveX (`mstscax.dll`), compilado automaticamente pelo `build.rs` via `csc.exe` nativo do Windows para `target/{debug,release}/RdpHost.exe`.
+Aplicação 100% nativa em **Rust** (binário único):
+
+- **Interface (GPUI)**: `src/ui/` usa `gpui-kit` (GPUI com renderização DirectX/DirectWrite) para o dashboard, barra de abas, sessões embutidas e janelas desassociadas.
+- **Cliente RDP (IronRDP)**: `src/services/ironrdp_session.rs` integra `ironrdp-client` (`rustls`, `cliprdr-native`, áudio, `rdpdr`, `gateway`) sobre runtime assíncrono `tokio`, com thread STA/OLE dedicada para clipboard nativo do Windows.
+- **Integração Win32/COM**: `src/platform/` e `src/services/crypto.rs` usam a crate `windows` (DPAPI, `WH_KEYBOARD_LL`, `HCURSOR`, Jump List, Named Pipe/Mutex), `tray-icon` e `rfd`.
 
 ### Requisitos de Build
-- Windows 10 ou Windows 11 (x64) com .NET Framework 4.x (já incluso no Windows)
+- Windows 10 ou Windows 11 (x64)
 - Toolchain Rust MSVC (`rustc` + Visual Studio Build Tools / C++ MSVC)
 
 ### Comandos
 
 ```powershell
-# Executar em modo desenvolvimento (compila o app Rust e o RdpHost.exe)
+# Executar em modo desenvolvimento
 cargo run
 
 # Rodar testes automatizados
@@ -54,13 +59,12 @@ cargo test
 # Verificar lints
 cargo clippy --all-targets -- -D warnings
 
-# Gerar binários otimizados em target/release/
+# Gerar binário otimizado em target/release/
 cargo build --release
 ```
 
-Os executáveis gerados ficam em `target/release/`:
+O executável único gerado fica em:
 - `target/release/windows-rdp-manager.exe`
-- `target/release/RdpHost.exe` (deve permanecer ao lado de `windows-rdp-manager.exe` para o modo Cliente Embutido)
 
 As releases publicadas no GitHub Actions incluem o instalador/atualizador one-click `.exe` (Inno Setup em `build/installer.iss`, que atualiza versões instaladas no sistema e migra instalações antigas da v1) e o pacote `-portable.zip`.
 
@@ -68,9 +72,9 @@ As releases publicadas no GitHub Actions incluem o instalador/atualizador one-cl
 
 ## 🧪 Servidor RDP de Teste (RDPTest)
 
-Para testar o cliente embutido contra uma conexão RDP real sem precisar de um Windows Server, o projeto inclui a pasta [`RDPTest/`](RDPTest/Dockerfile) com o Dockerfile de um servidor **xrdp** mínimo (Alpine + Openbox + xterm, imagem de **~337 MB**). A senha de teste é passada ao subir o contêiner (não fica gravada na imagem).
+Para testar o cliente embutido contra uma conexão RDP real sem precisar de um Windows Server, o projeto inclui a pasta [`RDPTest/`](RDPTest/Dockerfile) com o Dockerfile de um servidor **xrdp** mínimo (Alpine + Openbox + xterm). A senha de teste é passada ao subir o contêiner (não fica gravada na imagem).
 
-**Com `wslc` (nativo do WSL):**
+**Com `wslc` (nativo do WSL — ou substitua `wslc` por `docker`):**
 
 ```powershell
 # Constrói a imagem
@@ -87,10 +91,7 @@ wslc list
 
 No app, crie uma conexão com host `127.0.0.1`, porta `13389`, usuário `tester` e a senha definida acima.
 
-Observações:
-- O xrdp **não suporta NLA**: a conexão usa TLS com certificado autoassinado, então o aviso de certificado aparece ao conectar.
-- O xrdp **não dispara o evento de login concluído** (`OnLoginComplete`) do controle RDP; o estado da sessão é considerado ativo a partir de `OnConnected`.
-- Para capturas de tela da sessão, use captura via DXGI/Desktop Duplication: capturas GDI (`BitBlt`/`PrintWindow`) mostram a área do controle RDP em preto, pois ele desenha com aceleração de hardware.
+Observação: o xrdp utiliza TLS com certificado autoassinado (sem NLA).
 
 ---
 

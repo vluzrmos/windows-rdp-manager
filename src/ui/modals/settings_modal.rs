@@ -95,6 +95,7 @@ pub fn render_settings_modal(
     let body = div()
         .flex_1()
         .min_h_0()
+        .w_full()
         .overflow_y_scrollbar()
         .p(px(24.))
         .flex()
@@ -103,6 +104,8 @@ pub fn render_settings_modal(
         // Comportamento e Bandeja
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -124,7 +127,7 @@ pub fn render_settings_modal(
                     }),
                 ))
                 .child(
-                    div().pl(px(16.)).child(toggle_card(
+                    div().w_full().pl(px(16.)).child(toggle_card(
                         "sett-close-tray",
                         state.minimize_to_tray && state.close_to_tray,
                         !state.minimize_to_tray,
@@ -172,6 +175,8 @@ pub fn render_settings_modal(
         // Ping
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -268,6 +273,8 @@ pub fn render_settings_modal(
         // Geral
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -288,6 +295,8 @@ pub fn render_settings_modal(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(field_label("Grupo Padrão para Novos Perfis"))
@@ -300,6 +309,8 @@ pub fn render_settings_modal(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .p(px(12.))
                 .rounded(px(8.))
                 .bg(theme::color_alpha(theme::BLUE_950, 0.25))
@@ -310,24 +321,32 @@ pub fn render_settings_modal(
                 .items_start()
                 .gap(px(10.))
                 .child(
-                    Icon::new(IconName::Shield)
-                        .size(px(16.))
-                        .text_color(rgb(theme::BLUE_400)),
+                    div().flex_shrink_0().mt(px(1.)).child(
+                        Icon::new(IconName::Shield)
+                            .size(px(16.))
+                            .text_color(rgb(theme::BLUE_400)),
+                    ),
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.))
                         .text_size(px(11.))
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::BLUE_300))
                                 .child("Segurança de Credenciais"),
                         )
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .text_color(rgb(theme::TEXT_SLATE_300))
                                 .child("Todas as senhas são armazenadas localmente utilizando a Windows Data Protection API (DPAPI)."),
                         ),

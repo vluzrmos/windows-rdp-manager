@@ -203,11 +203,15 @@ pub fn toggle_card(
         })
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_xs()
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT_WHITE))
@@ -215,6 +219,8 @@ pub fn toggle_card(
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(11.))
                         .text_color(rgb(theme::TEXT_SLATE_400))
                         .child(subtitle),

@@ -4,7 +4,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, px, rgb,
 };
 
 use crate::models::{DEFAULT_RDP_PORT, PingResult, RdpConnection};
@@ -238,22 +238,34 @@ fn render_card(
     let conn_pwd = conn.clone();
     let conn_del_id = conn.id.clone();
     let conn_menu_id = conn.id.clone();
+    let conn_menu_hover_id = conn.id.clone();
     let address_copy = conn.address_with_port();
     let has_password = conn.has_password.unwrap_or(false);
-    let menu_open = app.open_card_menu_id.as_deref() == Some(conn.id.as_str());
+    let menu_open =
+        !app.has_open_modal() && app.open_card_menu_id.as_deref() == Some(conn.id.as_str());
+    let menu_hovered =
+        menu_open && app.hovered_card_menu_id.as_deref() == Some(conn.id.as_str());
     let is_connecting = app.connecting_ids.contains(&conn.id);
     let is_session_open = app.sessions.contains_key(&conn.id);
 
     div()
         .id(("conn-card", idx))
         .relative()
-        .bg(theme::color_alpha(theme::BG_CARD, 0.92))
+        .bg(if menu_hovered {
+            rgb(theme::BG_CARD_HOVER).into()
+        } else {
+            theme::color_alpha(theme::BG_CARD, 0.92)
+        })
         .hover(|s| {
             s.bg(rgb(theme::BG_CARD_HOVER))
                 .border_color(theme::color_alpha(theme::BLUE_500, 0.55))
         })
         .border_1()
-        .border_color(theme::color_alpha(theme::BORDER_SLATE_800, 0.85))
+        .border_color(if menu_hovered {
+            theme::color_alpha(theme::BLUE_500, 0.55)
+        } else {
+            theme::color_alpha(theme::BORDER_SLATE_800, 0.85)
+        })
         .rounded(px(12.))
         .p(px(16.))
         .flex()
@@ -262,7 +274,7 @@ fn render_card(
         .cursor_pointer()
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if this.open_card_menu_id.is_some() {
-                this.open_card_menu_id = None;
+                this.close_card_menu();
                 cx.notify();
             }
             if event.click_count() == 2 {
@@ -357,9 +369,10 @@ fn render_card(
                                             if this.open_card_menu_id.as_deref()
                                                 == Some(conn_menu_id.as_str())
                                             {
-                                                this.open_card_menu_id = None;
+                                                this.close_card_menu();
                                             } else {
                                                 this.open_card_menu_id = Some(conn_menu_id.clone());
+                                                this.hovered_card_menu_id = None;
                                             }
                                             cx.notify();
                                         }))
@@ -526,97 +539,118 @@ fn render_card(
         // Dropdown Context Menu
         .when(menu_open, |el| {
             el.child(
-                div()
-                    .id(("card-menu-dropdown", idx))
-                    .absolute()
-                    .right(px(14.))
-                    .top(px(42.))
-                    .w(px(176.))
-                    .bg(rgb(theme::BG_SLATE_900))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER_SLATE_700))
-                    .rounded(px(8.))
-                    .shadow_lg()
-                    .py(px(4.))
-                    .flex()
-                    .flex_col()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(menu_action_item(
-                        ("menu-edit", idx),
-                        IconName::SquarePen,
-                        theme::BLUE_400,
-                        theme::TEXT_SLATE_200,
-                        "Editar",
-                        false,
-                        cx.listener(move |this, _, window, cx| {
+                deferred(
+                    div()
+                        .id(("card-menu-dropdown", idx))
+                        .absolute()
+                        .right(px(14.))
+                        .top(px(42.))
+                        .w(px(176.))
+                        .bg(rgb(theme::BG_SLATE_900))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SLATE_700))
+                        .rounded(px(8.))
+                        .shadow_lg()
+                        .py(px(4.))
+                        .flex()
+                        .flex_col()
+                        .occlude()
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                if this.hovered_card_menu_id.as_deref()
+                                    != Some(conn_menu_hover_id.as_str())
+                                {
+                                    this.hovered_card_menu_id = Some(conn_menu_hover_id.clone());
+                                    cx.notify();
+                                }
+                            } else if this.hovered_card_menu_id.as_deref()
+                                == Some(conn_menu_hover_id.as_str())
+                            {
+                                this.hovered_card_menu_id = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
-                            this.open_card_menu_id = None;
-                            this.open_edit_connection_modal(conn_edit.clone(), window, cx);
-                        }),
-                    ))
-                    .child(menu_action_item(
-                        ("menu-copy", idx),
-                        IconName::Copy,
-                        theme::TEXT_SLATE_400,
-                        theme::TEXT_SLATE_200,
-                        "Copiar Endereço",
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_card_menu_id = None;
-                            cx.write_to_clipboard(ClipboardItem::new_string(address_copy.clone()));
-                            this.show_toast("Endereço copiado!", ToastKind::Success, cx);
-                        }),
-                    ))
-                    .when(has_password, |m| {
-                        m.child(menu_action_item(
-                            ("menu-pwd", idx),
-                            IconName::Eye,
-                            theme::AMBER_400,
+                        })
+                        .child(menu_action_item(
+                            ("menu-edit", idx),
+                            IconName::SquarePen,
+                            theme::BLUE_400,
                             theme::TEXT_SLATE_200,
-                            "Ver Senha",
+                            "Editar",
+                            false,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_card_menu();
+                                this.open_edit_connection_modal(conn_edit.clone(), window, cx);
+                            }),
+                        ))
+                        .child(menu_action_item(
+                            ("menu-copy", idx),
+                            IconName::Copy,
+                            theme::TEXT_SLATE_400,
+                            theme::TEXT_SLATE_200,
+                            "Copiar Endereço",
                             false,
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.open_card_menu_id = None;
-                                this.open_password_modal(conn_pwd.clone(), cx);
+                                this.close_card_menu();
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    address_copy.clone(),
+                                ));
+                                this.show_toast("Endereço copiado!", ToastKind::Success, cx);
                             }),
                         ))
-                    })
-                    .child(menu_action_item(
-                        ("menu-dup", idx),
-                        IconName::Copy,
-                        theme::TEXT_SLATE_400,
-                        theme::TEXT_SLATE_200,
-                        "Duplicar",
-                        false,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_card_menu_id = None;
-                            this.open_duplicate_connection_modal(conn_dup.clone(), window, cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .my(px(4.))
-                            .border_t_1()
-                            .border_color(rgb(theme::BORDER_SLATE_800)),
-                    )
-                    .child(menu_action_item(
-                        ("menu-del", idx),
-                        IconName::Trash,
-                        theme::ROSE_400,
-                        theme::ROSE_400,
-                        "Excluir",
-                        true,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_card_menu_id = None;
-                            this.request_delete_connection(&conn_del_id, cx);
-                        }),
-                    )),
+                        .when(has_password, |m| {
+                            m.child(menu_action_item(
+                                ("menu-pwd", idx),
+                                IconName::Eye,
+                                theme::AMBER_400,
+                                theme::TEXT_SLATE_200,
+                                "Ver Senha",
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_card_menu();
+                                    this.open_password_modal(conn_pwd.clone(), cx);
+                                }),
+                            ))
+                        })
+                        .child(menu_action_item(
+                            ("menu-dup", idx),
+                            IconName::Copy,
+                            theme::TEXT_SLATE_400,
+                            theme::TEXT_SLATE_200,
+                            "Duplicar",
+                            false,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_card_menu();
+                                this.open_duplicate_connection_modal(conn_dup.clone(), window, cx);
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .my(px(4.))
+                                .border_t_1()
+                                .border_color(rgb(theme::BORDER_SLATE_800)),
+                        )
+                        .child(menu_action_item(
+                            ("menu-del", idx),
+                            IconName::Trash,
+                            theme::ROSE_400,
+                            theme::ROSE_400,
+                            "Excluir",
+                            true,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_card_menu();
+                                this.request_delete_connection(&conn_del_id, cx);
+                            }),
+                        )),
+                )
+                .with_priority(1),
             )
         })
         .into_any_element()
