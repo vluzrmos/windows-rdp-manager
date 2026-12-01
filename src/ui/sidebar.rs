@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px, rgb,
@@ -193,6 +194,9 @@ pub fn render_sidebar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> A
                                         .hover(|s| {
                                             s.bg(rgb(theme::BG_SLATE_800))
                                                 .text_color(rgb(theme::TEXT_WHITE))
+                                        })
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new("Nova conexão").build(window, cx)
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_new_connection_modal(window, cx);

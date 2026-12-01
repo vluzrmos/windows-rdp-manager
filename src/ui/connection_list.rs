@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -112,18 +113,27 @@ pub fn render_connection_list(
                         .w(px(36.))
                         .flex()
                         .justify_center()
-                        .child(
+                        .child({
+                            let is_fav = conn.is_favorite;
                             div()
                                 .id(("list-fav", idx))
                                 .p(px(4.))
                                 .rounded(px(4.))
                                 .cursor_pointer()
-                                .text_color(rgb(if conn.is_favorite {
+                                .text_color(rgb(if is_fav {
                                     theme::AMBER_400
                                 } else {
                                     theme::TEXT_SLATE_600
                                 }))
                                 .hover(|s| s.text_color(rgb(theme::AMBER_400)))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(if is_fav {
+                                        "Remover dos favoritos"
+                                    } else {
+                                        "Adicionar aos favoritos"
+                                    })
+                                    .build(window, cx)
+                                })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
@@ -131,8 +141,8 @@ pub fn render_connection_list(
                                     cx.stop_propagation();
                                     this.toggle_favorite(&conn_fav, cx);
                                 }))
-                                .child(Icon::new(IconName::Star).size(px(14.))),
-                        ),
+                                .child(Icon::new(IconName::Star).size(px(14.)))
+                        }),
                 )
                 // Ping Status
                 .when(show_ping, |el| {
@@ -320,6 +330,14 @@ pub fn render_connection_list(
                                         },
                                     ))
                                 })
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(if is_inactive {
+                                        "Reativar conexão"
+                                    } else {
+                                        "Marcar como inativa"
+                                    })
+                                    .build(window, cx)
+                                })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
@@ -347,6 +365,7 @@ pub fn render_connection_list(
                                     s.bg(rgb(theme::BG_SLATE_800))
                                         .text_color(rgb(theme::TEXT_WHITE))
                                 })
+                                .tooltip(|window, cx| Tooltip::new("Editar").build(window, cx))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
@@ -367,6 +386,9 @@ pub fn render_connection_list(
                                     .hover(|s| {
                                         s.bg(rgb(theme::BG_SLATE_800))
                                             .text_color(rgb(theme::AMBER_400))
+                                    })
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Ver senha").build(window, cx)
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -389,6 +411,7 @@ pub fn render_connection_list(
                                     s.bg(rgb(theme::BG_SLATE_800))
                                         .text_color(rgb(theme::ROSE_400))
                                 })
+                                .tooltip(|window, cx| Tooltip::new("Excluir").build(window, cx))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })

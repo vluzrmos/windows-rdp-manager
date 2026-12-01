@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -161,6 +162,9 @@ pub fn render_tab_bar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> A
                             .items_center()
                             .justify_center()
                             .flex_shrink_0()
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Abrir em janela separada").build(window, cx)
+                            })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -183,6 +187,9 @@ pub fn render_tab_bar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> A
                             .items_center()
                             .justify_center()
                             .flex_shrink_0()
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Desconectar e fechar aba").build(window, cx)
+                            })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })

@@ -7,6 +7,7 @@ pub mod settings_modal;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -149,6 +150,7 @@ pub fn modal_header(
                             s.bg(rgb(theme::BG_SLATE_800))
                                 .text_color(rgb(theme::TEXT_WHITE))
                         })
+                        .tooltip(|window, cx| Tooltip::new("Fechar").build(window, cx))
                         .on_click(on_close)
                         .child(Icon::new(IconName::X).size(px(16.))),
                 ),

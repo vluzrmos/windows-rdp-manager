@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
@@ -70,6 +71,7 @@ pub fn render_header(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> An
                         .p(px(2.))
                         .text_color(rgb(theme::TEXT_SLATE_400))
                         .hover(|s| s.text_color(rgb(theme::TEXT_WHITE)))
+                        .tooltip(|window, cx| Tooltip::new("Limpar busca").build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.search_query.clear();
                             this.search_input
@@ -189,6 +191,14 @@ pub fn render_header(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> An
                                         .text_color(rgb(theme::TEXT_WHITE))
                                 })
                             })
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(if checking {
+                                    "Verificando status..."
+                                } else {
+                                    "Atualizar status (F5)"
+                                })
+                                .build(window, cx)
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !this.is_checking_ping {
                                     this.trigger_batch_ping(cx);
@@ -211,6 +221,7 @@ pub fn render_header(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> An
                         .child(view_toggle_btn(
                             "view-grid-btn",
                             IconName::LayoutGrid,
+                            "Visualização em grade",
                             app.view_mode == ViewMode::Grid,
                             cx.listener(|this, _, _, cx| {
                                 this.view_mode = ViewMode::Grid;
@@ -220,6 +231,7 @@ pub fn render_header(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> An
                         .child(view_toggle_btn(
                             "view-list-btn",
                             IconName::List,
+                            "Visualização em lista",
                             app.view_mode == ViewMode::List,
                             cx.listener(|this, _, _, cx| {
                                 this.view_mode = ViewMode::List;
@@ -257,6 +269,7 @@ pub fn render_header(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> An
 fn view_toggle_btn(
     id: &'static str,
     icon: IconName,
+    tooltip: &'static str,
     active: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
@@ -273,6 +286,7 @@ fn view_toggle_btn(
             s.text_color(rgb(theme::TEXT_SLATE_400))
                 .hover(|h| h.text_color(rgb(theme::TEXT_SLATE_200)))
         })
+        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
         .on_click(on_click)
         .child(Icon::new(icon).size(px(15.)))
         .into_any_element()

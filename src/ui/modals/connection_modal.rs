@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -427,18 +428,27 @@ pub fn render_connection_modal(
         "Configure os parâmetros de sessão para o cliente nativo do Windows"
     };
 
+    let is_fav = state.is_favorite;
     let fav_btn = div()
         .id("conn-modal-fav")
         .p(px(6.))
         .rounded(px(8.))
         .cursor_pointer()
-        .when(state.is_favorite, |s| {
+        .when(is_fav, |s| {
             s.bg(theme::color_alpha(theme::AMBER_400, 0.12))
                 .text_color(rgb(theme::AMBER_400))
         })
-        .when(!state.is_favorite, |s| {
+        .when(!is_fav, |s| {
             s.text_color(rgb(theme::TEXT_SLATE_400))
                 .hover(|h| h.text_color(rgb(theme::TEXT_WHITE)))
+        })
+        .tooltip(move |window, cx| {
+            Tooltip::new(if is_fav {
+                "Remover dos favoritos"
+            } else {
+                "Marcar como favorita"
+            })
+            .build(window, cx)
         })
         .on_click(cx.listener(|this, _, _, cx| {
             if let Some(m) = &mut this.connection_modal {

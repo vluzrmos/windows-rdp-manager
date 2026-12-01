@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px, rgb,
@@ -118,6 +119,9 @@ pub fn render_password_modal(
                                 .cursor_pointer()
                                 .text_color(rgb(theme::TEXT_SLATE_400))
                                 .hover(|s| s.text_color(rgb(theme::TEXT_WHITE)))
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Copiar Host:Porta").build(window, cx)
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         host_copy.clone(),
