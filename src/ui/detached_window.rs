@@ -404,6 +404,15 @@ impl Render for DetachedSessionWindow {
             .flex_col()
             .bg(rgb(theme::BG_SHELL))
             .when(!is_fullscreen, |el| el.child(self.render_titlebar(window, cx)))
-            .child(div().flex_1().w_full().min_h_0().child(session_view))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(session_view),
+            )
     }
 }

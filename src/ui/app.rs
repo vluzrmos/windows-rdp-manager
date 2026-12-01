@@ -1305,6 +1305,8 @@ impl Render for RdpManagerApp {
             .when(has_docked_tabs, |el| el.child(render_tab_bar(self, cx)))
             .child(match active_session_view {
                 Some(session_el) => div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .w_full()

@@ -69,6 +69,7 @@ pub struct RdpSession {
     stale_frames: Vec<Arc<RenderImage>>,
 
     pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    painted_image_bounds: Rc<Cell<Bounds<Pixels>>>,
     scroll_handle: ScrollHandle,
     pub handle: Option<IronRdpHandle>,
     pub focus_handle: FocusHandle,
@@ -120,6 +121,7 @@ impl RdpSession {
             frame_painted: false,
             stale_frames: Vec::new(),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            painted_image_bounds: Rc::new(Cell::new(Bounds::default())),
             scroll_handle: ScrollHandle::new(),
             handle: None,
             focus_handle: cx.focus_handle(),
@@ -507,11 +509,28 @@ impl RdpSession {
     }
 
     fn map_to_remote(&self, pos: Point<Pixels>) -> Option<(u16, u16)> {
-        let (scale, off_x, off_y, _, _) = self.viewport_image_layout()?;
         let (fw_u32, fh_u32) = self.frame_size;
-        let bounds = self.canvas_bounds.get();
+        if fw_u32 == 0 || fh_u32 == 0 {
+            return None;
+        }
         let fw = fw_u32 as f32;
         let fh = fh_u32 as f32;
+
+        let painted = self.painted_image_bounds.get();
+        let pw = f32::from(painted.size.width);
+        let ph = f32::from(painted.size.height);
+        if pw > 0.0 && ph > 0.0 {
+            let rx = ((f32::from(pos.x) - f32::from(painted.origin.x)) * (fw / pw))
+                .round()
+                .clamp(0.0, fw - 1.0) as u16;
+            let ry = ((f32::from(pos.y) - f32::from(painted.origin.y)) * (fh / ph))
+                .round()
+                .clamp(0.0, fh - 1.0) as u16;
+            return Some((rx, ry));
+        }
+
+        let (scale, off_x, off_y, _, _) = self.viewport_image_layout()?;
+        let bounds = self.canvas_bounds.get();
         let local_x = f32::from(pos.x) - f32::from(bounds.origin.x);
         let local_y = f32::from(pos.y) - f32::from(bounds.origin.y);
 
@@ -533,6 +552,20 @@ impl RdpSession {
         }
         let fw = fw_u32 as f32;
         let fh = fh_u32 as f32;
+
+        let painted = self.painted_image_bounds.get();
+        let pw = f32::from(painted.size.width);
+        let ph = f32::from(painted.size.height);
+        if pw > 0.0 && ph > 0.0 {
+            let scale = pw / fw;
+            if scale <= 0.0 {
+                return None;
+            }
+            let off_x = f32::from(painted.origin.x) - f32::from(bounds.origin.x);
+            let off_y = f32::from(painted.origin.y) - f32::from(bounds.origin.y);
+            return Some((scale, off_x, off_y, bw, bh));
+        }
+
         if self.smart_sizing {
             let scale = (bw / fw).min(bh / fh);
             if scale <= 0.0 {
@@ -1337,10 +1370,14 @@ impl RdpSession {
         }
 
         let bounds_cell = self.canvas_bounds.clone();
+        let painted_cell = self.painted_image_bounds.clone();
+        let entity_handle = cx.entity().downgrade();
         let smart_sizing = self.smart_sizing;
         let has_frame = self.current_frame.is_some();
         if has_frame {
             self.frame_painted = true;
+        } else {
+            self.painted_image_bounds.set(Bounds::default());
         }
 
         let conn_id = self.conn.id.clone();
@@ -1359,8 +1396,18 @@ impl RdpSession {
         let has_overflow = !smart_sizing && has_frame && (fw > bw + 1.0 || fh > bh + 1.0);
 
         let canvas_tracker = canvas(
-            move |bounds, _, _| {
-                bounds_cell.set(bounds);
+            move |bounds, window, cx| {
+                let prev = bounds_cell.replace(bounds);
+                if !smart_sizing {
+                    let dw = (f32::from(bounds.size.width) - f32::from(prev.size.width)).abs();
+                    let dh = (f32::from(bounds.size.height) - f32::from(prev.size.height)).abs();
+                    if dw > 0.5 || dh > 0.5 {
+                        let entity = entity_handle.clone();
+                        window.defer(cx, move |_, cx| {
+                            let _ = entity.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                }
             },
             |_, _, _, _| {},
         )
@@ -1389,7 +1436,8 @@ impl RdpSession {
                     .child(
                         div()
                             .id(SharedString::from(format!("rdp-viewport-{conn_id}")))
-                            .size_full()
+                            .absolute()
+                            .inset_0()
                             .when(!smart_sizing, |s| {
                                 s.overflow_scroll().track_scroll(&self.scroll_handle)
                             })
@@ -1451,14 +1499,47 @@ impl RdpSession {
                             }))
                             .when_some(current_frame, |el, frame| {
                                 if smart_sizing {
+                                    let image_tracker = canvas(
+                                        move |bounds, _, _| {
+                                            let painted = ObjectFit::Contain.get_bounds(
+                                                bounds,
+                                                gpui_kit::size(
+                                                    gpui_kit::DevicePixels(fw_u32 as i32),
+                                                    gpui_kit::DevicePixels(fh_u32 as i32),
+                                                ),
+                                            );
+                                            painted_cell.set(painted);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .size_full();
                                     el.child(
-                                        div().size_full().child(
-                                            img(frame)
-                                                .size_full()
-                                                .object_fit(ObjectFit::Contain),
-                                        ),
+                                        div()
+                                            .relative()
+                                            .size_full()
+                                            .child(
+                                                img(frame)
+                                                    .debug_selector(|| "rdp-img".to_string())
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .size_full()
+                                                    .object_fit(ObjectFit::Contain),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .child(image_tracker),
+                                            ),
                                     )
                                 } else {
+                                    let image_tracker = canvas(
+                                        move |bounds, _, _| {
+                                            painted_cell.set(bounds);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .size_full();
                                     let content_w = fw.max(bw);
                                     let content_h = fh.max(bh);
                                     el.child(
@@ -1469,10 +1550,22 @@ impl RdpSession {
                                             .when(bw > fw, |d| d.justify_center())
                                             .when(bh > fh, |d| d.items_center())
                                             .child(
-                                                img(frame)
+                                                div()
+                                                    .relative()
                                                     .w(px(fw))
                                                     .h(px(fh))
-                                                    .flex_shrink_0(),
+                                                    .flex_shrink_0()
+                                                    .child(
+                                                        img(frame)
+                                                            .debug_selector(|| "rdp-img".to_string())
+                                                            .size_full(),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .child(image_tracker),
+                                                    ),
                                             ),
                                     )
                                 }
@@ -2112,4 +2205,159 @@ fn render_overlay_card(
                 .when_some(actions, |el, act| el.child(act)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{AppContext as _, Render, TestAppContext, point};
+
+    struct TestHost {
+        session: gpui_kit::Entity<RdpSession>,
+        top_bar_height: f32,
+    }
+
+    impl Render for TestHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = self.session.update(cx, |s, cx| s.render_session_view(window, cx));
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .when(self.top_bar_height > 0.0, |el| {
+                    el.child(div().h(px(self.top_bar_height)).w_full().flex_shrink_0())
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(view),
+                )
+        }
+    }
+
+    fn make_session(
+        cx: &mut gpui_kit::App,
+        smart_sizing: bool,
+        is_detached: bool,
+        fw: u32,
+        fh: u32,
+    ) -> gpui_kit::Entity<RdpSession> {
+        let mut conn: RdpConnection = serde_json::from_str("{}").unwrap();
+        conn.id = "test-id".into();
+        conn.name = "test".into();
+        conn.host = "127.0.0.1".into();
+        conn.display.smart_sizing = smart_sizing;
+        let (tx, _rx) = async_channel::bounded(8);
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageService::with_dir(dir.keep()));
+        cx.new(|cx| {
+            let mut s = RdpSession::new(conn, tx, storage, cx);
+            s.is_detached = is_detached;
+            let rgba = RgbaImage::new(fw, fh);
+            s.current_frame = Some(Arc::new(RenderImage::new(smallvec::smallvec![
+                ImageFrame::new(rgba)
+            ])));
+            s.frame_size = (fw, fh);
+            s.status = SessionStatus::Connected;
+            s
+        })
+    }
+
+    fn draw_frame(cx: &mut gpui_kit::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn scaled_mode_constrains_img_to_viewport_and_maps_clicks_accurately(cx: &mut TestAppContext) {
+        let session = cx.update(|cx| make_session(cx, true, false, 1920, 1080));
+        let (_view, cx) = cx.add_window_view(|_, _| TestHost {
+            session: session.clone(),
+            top_bar_height: 70.0, // app titlebar + tab bar; docked toolbar adds 36px -> y=106
+        });
+
+        draw_frame(cx);
+
+        let img_bounds = cx.debug_bounds("rdp-img").expect("rdp-img bounds");
+        cx.update(|_, cx| {
+            let s = session.read(cx);
+            let cb = s.canvas_bounds.get();
+            let painted = s.painted_image_bounds.get();
+
+            // img element must NOT expand to 1080px tall inside the 974px viewport
+            assert_eq!(img_bounds, cb);
+            assert!(f32::from(painted.size.height) <= f32::from(cb.size.height) + 0.5);
+
+            // Top-left, center, and bottom-right of the painted image map to exact remote coords
+            let tl = s.map_to_remote(painted.origin).unwrap();
+            let center = s.map_to_remote(painted.center()).unwrap();
+            let br = s
+                .map_to_remote(point(
+                    painted.origin.x + painted.size.width,
+                    painted.origin.y + painted.size.height,
+                ))
+                .unwrap();
+            assert_eq!(tl, (0, 0));
+            assert!((center.0 as i32 - 960).abs() <= 1);
+            assert!((center.1 as i32 - 540).abs() <= 1);
+            assert_eq!(br, (1919, 1079));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn one_to_one_mode_tracks_scroll_and_detached_window_offset(cx: &mut TestAppContext) {
+        let session = cx.update(|cx| make_session(cx, false, true, 1920, 1080));
+        let (_view, cx) = cx.add_window_view(|_, _| TestHost {
+            session: session.clone(),
+            top_bar_height: 34.0, // detached window titlebar
+        });
+
+        // First draw captures canvas_bounds and schedules deferred sync for 1:1 wrapper; second draw settles it
+        draw_frame(cx);
+        draw_frame(cx);
+
+        cx.update(|_, cx| {
+            let s = session.read(cx);
+            let cb = s.canvas_bounds.get();
+            let painted = s.painted_image_bounds.get();
+            assert_eq!(f32::from(cb.origin.y), 34.0);
+            assert_eq!(f32::from(painted.origin.y), 34.0);
+            assert_eq!(s.map_to_remote(point(px(100.0), px(34.0))), Some((100, 0)));
+            assert_eq!(s.map_to_remote(point(px(100.0), px(234.0))), Some((100, 200)));
+
+            // Scroll down 20px inside 1:1 viewport
+            s.scroll_handle.set_offset(point(px(0.0), px(-20.0)));
+        });
+
+        draw_frame(cx);
+
+        cx.update(|_, cx| {
+            let s = session.read(cx);
+            let painted = s.painted_image_bounds.get();
+            assert_eq!(f32::from(painted.origin.y), 14.0);
+            assert_eq!(s.map_to_remote(point(px(100.0), px(34.0))), Some((100, 20)));
+        });
+
+        // Toggle back to scaled and verify immediate alignment
+        cx.update(|_, cx| {
+            session.update(cx, |s, cx| s.toggle_smart_sizing(cx));
+        });
+        draw_frame(cx);
+
+        let img_bounds = cx.debug_bounds("rdp-img").expect("rdp-img bounds");
+        cx.update(|_, cx| {
+            let s = session.read(cx);
+            let cb = s.canvas_bounds.get();
+            let painted = s.painted_image_bounds.get();
+            assert_eq!(img_bounds, cb);
+            assert_eq!(s.map_to_remote(painted.origin), Some((0, 0)));
+        });
+    }
 }
