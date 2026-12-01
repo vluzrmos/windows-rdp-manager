@@ -34,6 +34,7 @@ fn sample_connection(id: &str, name: &str, host: &str) -> RdpConnection {
         notes: Some("Servidor crítico".to_string()),
         tags: vec!["teste".to_string(), "lab".to_string()],
         is_favorite: true,
+        is_inactive: false,
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
         last_connected_at: None,
@@ -382,6 +383,34 @@ fn filter_and_sort_favorites_first_and_natural_order() {
     let filtered = filter_and_sort_connections(&all, "Infra", Some("lab"), "10.0.0.2");
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].id, "2");
+
+    // Inactive connections sort after active ones even if marked favorite
+    let mut c4 = sample_connection("4", "Alpha Inactive", "10.0.0.4");
+    c4.is_favorite = true;
+    c4.is_inactive = true;
+    let with_inactive = vec![c4, all[0].clone(), all[1].clone(), all[2].clone()];
+    let sorted_with_inactive = filter_and_sort_connections(&with_inactive, GROUP_ALL, None, "");
+    let names_with_inactive: Vec<&str> = sorted_with_inactive.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names_with_inactive,
+        vec!["Zebra Prod", "Server 2", "Server 10", "Alpha Inactive"]
+    );
+}
+
+#[test]
+fn is_inactive_serde_defaults_and_roundtrip() {
+    let mut conn = sample_connection("inact-1", "Desativado", "10.0.0.99");
+    conn.is_inactive = true;
+
+    let json = serde_json::to_string(&conn).unwrap();
+    assert!(json.contains(r#""isInactive":true"#));
+    let decoded: RdpConnection = serde_json::from_str(&json).unwrap();
+    assert!(decoded.is_inactive);
+
+    let mut legacy_value = serde_json::to_value(conn).unwrap();
+    legacy_value.as_object_mut().unwrap().remove("isInactive");
+    let decoded_legacy: RdpConnection = serde_json::from_value(legacy_value).unwrap();
+    assert!(!decoded_legacy.is_inactive);
 }
 
 #[test]

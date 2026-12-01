@@ -66,15 +66,17 @@ pub fn update_jump_list(connections: &[RdpConnection]) -> Result<()> {
         let removed_array: IObjectArray = dest_list.BeginList(&mut min_slots)?;
         let removed_args = collect_removed_args(&removed_array);
 
-        // Favoritos em ordem alfabética
-        let mut favorites: Vec<&RdpConnection> =
-            connections.iter().filter(|c| c.is_favorite).collect();
+        // Favoritos em ordem alfabética (ignora conexões inativas)
+        let mut favorites: Vec<&RdpConnection> = connections
+            .iter()
+            .filter(|c| !c.is_inactive && c.is_favorite)
+            .collect();
         favorites.sort_by_key(|a| a.name.to_lowercase());
 
         // Recentes (não favoritos com lastConnectedAt), top 5
         let mut recents: Vec<&RdpConnection> = connections
             .iter()
-            .filter(|c| !c.is_favorite && c.last_connected_at.is_some())
+            .filter(|c| !c.is_inactive && !c.is_favorite && c.last_connected_at.is_some())
             .collect();
         recents.sort_by(|a, b| {
             b.last_connected_at

@@ -98,7 +98,10 @@ impl TrayController {
         let recent_header = MenuItem::new("Recentes", false, None);
         menu.append(&recent_header)?;
 
-        let mut recents: Vec<&RdpConnection> = connections.iter().collect();
+        let active_connections: Vec<&RdpConnection> =
+            connections.iter().filter(|c| !c.is_inactive).collect();
+
+        let mut recents: Vec<&RdpConnection> = active_connections.clone();
         recents.sort_by(|a, b| {
             b.last_connected_at
                 .unwrap_or(0)
@@ -127,11 +130,11 @@ impl TrayController {
         submenu.append(&open_mgr)?;
         submenu.append(&PredefinedMenuItem::separator())?;
 
-        if connections.is_empty() {
+        if active_connections.is_empty() {
             let empty_sub = MenuItem::new("Nenhuma conexão cadastrada", false, None);
             submenu.append(&empty_sub)?;
         } else {
-            let mut sorted: Vec<&RdpConnection> = connections.iter().collect();
+            let mut sorted: Vec<&RdpConnection> = active_connections;
             sorted.sort_by_key(|a| a.name.to_lowercase());
             for conn in sorted {
                 let item = MenuItem::new(format_conn_title(conn), true, None);

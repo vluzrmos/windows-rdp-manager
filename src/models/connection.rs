@@ -165,6 +165,8 @@ pub struct RdpConnection {
     #[serde(default)]
     pub is_favorite: bool,
     #[serde(default)]
+    pub is_inactive: bool,
+    #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
     pub updated_at: u64,

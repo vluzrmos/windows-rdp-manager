@@ -194,7 +194,7 @@ impl RdpManagerApp {
         let auto_targets: Vec<(String, AutoConnectMode)> = app
             .connections
             .iter()
-            .filter(|c| c.auto_connect)
+            .filter(|c| c.auto_connect && !c.is_inactive)
             .map(|c| (c.id.clone(), c.auto_connect_mode))
             .collect();
         let allow_main_fs = !cli.hidden;
@@ -517,6 +517,28 @@ impl RdpManagerApp {
         }
     }
 
+    pub fn toggle_inactive(&mut self, conn: &RdpConnection, cx: &mut Context<Self>) {
+        let mut updated = conn.clone();
+        updated.is_inactive = !updated.is_inactive;
+        let now_inactive = updated.is_inactive;
+        if let Ok(saved) = self.storage.save_connection(updated) {
+            if let Some(pos) = self.connections.iter().position(|c| c.id == saved.id) {
+                self.connections[pos] = saved;
+            }
+            self.sync_jump_list_and_tray();
+            self.restart_auto_ping_timer(cx);
+            if now_inactive {
+                self.show_toast("Conexão marcada como inativa.", ToastKind::Info, cx);
+            } else {
+                self.show_toast("Conexão reativada.", ToastKind::Success, cx);
+                if self.settings.auto_check_ping && !self.settings.disable_ping_status {
+                    self.trigger_batch_ping(cx);
+                }
+            }
+            cx.notify();
+        }
+    }
+
     pub fn request_delete_connection(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.settings.confirm_before_delete {
             self.connection_to_delete = Some(id.to_string());
@@ -618,6 +640,15 @@ impl RdpManagerApp {
             self.show_toast("Conexão não encontrada", ToastKind::Error, cx);
             return;
         };
+
+        if conn.is_inactive {
+            self.show_toast(
+                "Esta conexão está inativa. Reative-a para conectar.",
+                ToastKind::Info,
+                cx,
+            );
+            return;
+        }
 
         // Reutiliza ou foca sessão já existente
         if let Some(existing) = self.sessions.get(id).cloned() {
@@ -924,6 +955,9 @@ impl RdpManagerApp {
 
         let mut unique: HashMap<String, (String, u16)> = HashMap::new();
         for c in &self.connections {
+            if c.is_inactive {
+                continue;
+            }
             let port = c.effective_port();
             unique.insert(format!("{}:{}", c.host, port), (c.host.clone(), port));
         }

@@ -39,6 +39,7 @@ pub struct ConnectionModalState {
 
     pub active_tab: ConnectionTab,
     pub is_favorite: bool,
+    pub is_inactive: bool,
 
     // General
     pub name_input: Entity<InputState>,
@@ -206,6 +207,7 @@ impl ConnectionModalState {
 
             active_tab: ConnectionTab::General,
             is_favorite: initial.is_some_and(|c| c.is_favorite),
+            is_inactive: initial.is_some_and(|c| c.is_inactive),
 
             name_input,
             group: init_group,
@@ -372,6 +374,7 @@ impl ConnectionModalState {
             notes,
             tags,
             is_favorite: self.is_favorite,
+            is_inactive: self.is_inactive,
             created_at: self.created_at,
             updated_at: 0,
             last_connected_at: self.last_connected_at,
@@ -1016,6 +1019,19 @@ fn render_general_tab(
                         .into_any_element(),
                 )),
         )
+        .child(toggle_card(
+            "conn-modal-inactive",
+            state.is_inactive,
+            false,
+            "Marcar conexão como inativa",
+            "Oculta o botão Conectar, desativa verificação de status (ping) e conexão automática.",
+            cx.listener(|this, checked: &bool, _, cx| {
+                if let Some(m) = &mut this.connection_modal {
+                    m.is_inactive = *checked;
+                    cx.notify();
+                }
+            }),
+        ))
         .into_any_element()
 }
 

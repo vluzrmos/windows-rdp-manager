@@ -27,6 +27,9 @@ pub fn render_sidebar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> A
     let mut offline_count = 0usize;
     if !app.settings.disable_ping_status {
         for c in &app.connections {
+            if c.is_inactive {
+                continue;
+            }
             let key = format!("{}:{}", c.host, c.effective_port());
             if let Some(res) = app.ping_results.get(&key) {
                 if res.online {

@@ -62,8 +62,9 @@ pub fn filter_and_sort_connections<'a>(
         .collect();
 
     result.sort_by(|a, b| {
-        b.is_favorite
-            .cmp(&a.is_favorite)
+        a.is_inactive
+            .cmp(&b.is_inactive)
+            .then_with(|| b.is_favorite.cmp(&a.is_favorite))
             .then_with(|| compare_natural_ci(&a.name, &b.name))
     });
     result
@@ -233,6 +234,7 @@ fn render_card(
     let conn_id_dbl = conn.id.clone();
     let conn_id_connect = conn.id.clone();
     let conn_fav = conn.clone();
+    let conn_inactive = conn.clone();
     let conn_edit = conn.clone();
     let conn_dup = conn.clone();
     let conn_pwd = conn.clone();
@@ -241,6 +243,7 @@ fn render_card(
     let conn_menu_hover_id = conn.id.clone();
     let address_copy = conn.address_with_port();
     let has_password = conn.has_password.unwrap_or(false);
+    let is_inactive = conn.is_inactive;
     let menu_open =
         !app.has_open_modal() && app.open_card_menu_id.as_deref() == Some(conn.id.as_str());
     let menu_hovered =
@@ -251,17 +254,34 @@ fn render_card(
     div()
         .id(("conn-card", idx))
         .relative()
-        .bg(if menu_hovered {
+        .bg(if is_inactive {
+            if menu_hovered {
+                rgb(theme::BG_CARD_INACTIVE_HOVER).into()
+            } else {
+                theme::color_alpha(theme::BG_CARD_INACTIVE, 0.94)
+            }
+        } else if menu_hovered {
             rgb(theme::BG_CARD_HOVER).into()
         } else {
             theme::color_alpha(theme::BG_CARD, 0.92)
         })
-        .hover(|s| {
-            s.bg(rgb(theme::BG_CARD_HOVER))
-                .border_color(theme::color_alpha(theme::BLUE_500, 0.55))
+        .hover(move |s| {
+            if is_inactive {
+                s.bg(rgb(theme::BG_CARD_INACTIVE_HOVER))
+                    .border_color(theme::color_alpha(theme::INACTIVE_PILL_BORDER, 0.9))
+            } else {
+                s.bg(rgb(theme::BG_CARD_HOVER))
+                    .border_color(theme::color_alpha(theme::BLUE_500, 0.55))
+            }
         })
         .border_1()
-        .border_color(if menu_hovered {
+        .border_color(if is_inactive {
+            if menu_hovered {
+                theme::color_alpha(theme::INACTIVE_PILL_BORDER, 0.9)
+            } else {
+                theme::color_alpha(theme::BORDER_INACTIVE, 0.85)
+            }
+        } else if menu_hovered {
             theme::color_alpha(theme::BLUE_500, 0.55)
         } else {
             theme::color_alpha(theme::BORDER_SLATE_800, 0.85)
@@ -271,13 +291,13 @@ fn render_card(
         .flex()
         .flex_col()
         .justify_between()
-        .cursor_pointer()
+        .when(!is_inactive, |el| el.cursor_pointer())
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if this.open_card_menu_id.is_some() {
                 this.close_card_menu();
                 cx.notify();
             }
-            if event.click_count() == 2 {
+            if !is_inactive && event.click_count() == 2 {
                 this.connect_by_id(&conn_id_dbl, window, cx);
             }
         }))
@@ -307,19 +327,35 @@ fn render_card(
                                         .px(px(8.))
                                         .py(px(2.))
                                         .rounded(px(4.))
-                                        .bg(theme::color_alpha(theme::BG_SLATE_800, 0.85))
+                                        .bg(theme::color_alpha(
+                                            if is_inactive {
+                                                theme::INACTIVE_PILL_BG
+                                            } else {
+                                                theme::BG_SLATE_800
+                                            },
+                                            0.85,
+                                        ))
                                         .border_1()
                                         .border_color(theme::color_alpha(
-                                            theme::BORDER_SLATE_700,
+                                            if is_inactive {
+                                                theme::INACTIVE_PILL_BORDER
+                                            } else {
+                                                theme::BORDER_SLATE_700
+                                            },
                                             0.55,
                                         ))
                                         .text_size(px(10.))
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(rgb(theme::TEXT_SLATE_300))
+                                        .text_color(rgb(if is_inactive {
+                                            theme::INACTIVE_TEXT
+                                        } else {
+                                            theme::TEXT_SLATE_300
+                                        }))
                                         .truncate()
                                         .child(conn.effective_group().to_string()),
                                 )
-                                .when(!app.settings.disable_ping_status, |el| {
+                                .when(is_inactive, |el| el.child(render_inactive_pill()))
+                                .when(!is_inactive && !app.settings.disable_ping_status, |el| {
                                     el.when_some(ping, |d, p| d.child(render_ping_pill(p, false)))
                                 }),
                         )
@@ -390,7 +426,11 @@ fn render_card(
                             div()
                                 .text_sm()
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme::TEXT_WHITE))
+                                .text_color(rgb(if is_inactive {
+                                    theme::TEXT_SLATE_300
+                                } else {
+                                    theme::TEXT_WHITE
+                                }))
                                 .truncate()
                                 .child(conn.name.clone()),
                         )
@@ -398,7 +438,11 @@ fn render_card(
                             div()
                                 .mt(px(2.))
                                 .text_xs()
-                                .text_color(rgb(theme::TEXT_SLATE_400))
+                                .text_color(rgb(if is_inactive {
+                                    theme::TEXT_SLATE_500
+                                } else {
+                                    theme::TEXT_SLATE_400
+                                }))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -416,7 +460,11 @@ fn render_card(
                             div()
                                 .mt(px(2.))
                                 .text_size(px(11.))
-                                .text_color(rgb(theme::TEXT_SLATE_400))
+                                .text_color(rgb(if is_inactive {
+                                    theme::TEXT_SLATE_500
+                                } else {
+                                    theme::TEXT_SLATE_400
+                                }))
                                 .truncate()
                                 .child(if conn.username.is_empty() {
                                     "Sem usuário definido".to_string()
@@ -438,6 +486,7 @@ fn render_card(
                         .items_center()
                         .gap(px(4.))
                         .mb(px(14.))
+                        .when(is_inactive, |el| el.opacity(0.65))
                         .when(conn.display.use_multimon, |el| {
                             el.child(feature_badge(
                                 IconName::Monitor,
@@ -474,8 +523,13 @@ fn render_card(
         .child(
             div()
                 .pt(px(8.))
+                .min_h(px(36.))
                 .border_t_1()
-                .border_color(theme::color_alpha(theme::BORDER_SLATE_800, 0.65))
+                .border_color(if is_inactive {
+                    theme::color_alpha(theme::BORDER_INACTIVE, 0.65)
+                } else {
+                    theme::color_alpha(theme::BORDER_SLATE_800, 0.65)
+                })
                 .flex()
                 .flex_row()
                 .items_center()
@@ -502,39 +556,41 @@ fn render_card(
                             el.child("Nunca conectado")
                         }),
                 )
-                .child(
-                    div()
-                        .id(("card-connect", idx))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(12.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme::BLUE_600))
-                        .hover(|s| s.bg(rgb(theme::BLUE_500)))
-                        .text_color(rgb(theme::TEXT_WHITE))
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.connect_by_id(&conn_id_connect, window, cx);
-                        }))
-                        .child(Icon::new(IconName::Play).size(px(11.)))
-                        .child(if is_connecting {
-                            "Iniciando..."
-                        } else if is_session_open {
-                            "Focar"
-                        } else {
-                            "Conectar"
-                        }),
-                ),
+                .when(!is_inactive, |el| {
+                    el.child(
+                        div()
+                            .id(("card-connect", idx))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(rgb(theme::BLUE_600))
+                            .hover(|s| s.bg(rgb(theme::BLUE_500)))
+                            .text_color(rgb(theme::TEXT_WHITE))
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.connect_by_id(&conn_id_connect, window, cx);
+                            }))
+                            .child(Icon::new(IconName::Play).size(px(11.)))
+                            .child(if is_connecting {
+                                "Iniciando..."
+                            } else if is_session_open {
+                                "Focar"
+                            } else {
+                                "Conectar"
+                            }),
+                    )
+                }),
         )
         // Dropdown Context Menu
         .when(menu_open, |el| {
@@ -630,6 +686,31 @@ fn render_card(
                                 this.open_duplicate_connection_modal(conn_dup.clone(), window, cx);
                             }),
                         ))
+                        .child(menu_action_item(
+                            ("menu-inactive", idx),
+                            if is_inactive {
+                                IconName::Play
+                            } else {
+                                IconName::CircleStop
+                            },
+                            if is_inactive {
+                                theme::EMERALD_400
+                            } else {
+                                theme::INACTIVE_TEXT
+                            },
+                            theme::TEXT_SLATE_200,
+                            if is_inactive {
+                                "Reativar Conexão"
+                            } else {
+                                "Marcar como Inativa"
+                            },
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_card_menu();
+                                this.toggle_inactive(&conn_inactive, cx);
+                            }),
+                        ))
                         .child(
                             div()
                                 .my(px(4.))
@@ -653,6 +734,32 @@ fn render_card(
                 .with_priority(1),
             )
         })
+        .into_any_element()
+}
+
+pub fn render_inactive_pill() -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .bg(theme::color_alpha(theme::INACTIVE_PILL_BG, 0.85))
+        .border_1()
+        .border_color(theme::color_alpha(theme::INACTIVE_PILL_BORDER, 0.65))
+        .text_size(px(10.))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(rgb(theme::INACTIVE_TEXT))
+        .child(
+            div()
+                .w(px(6.))
+                .h(px(6.))
+                .rounded(px(9999.))
+                .bg(rgb(theme::INACTIVE_DOT)),
+        )
+        .child("Inativa")
         .into_any_element()
 }
 
