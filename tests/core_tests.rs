@@ -707,6 +707,33 @@ fn settings_update_defaults_and_backwards_compat() {
 }
 
 #[test]
+fn updater_spawn_hidden_powershell_executes_script() {
+    use windows_rdp_manager::services::updater::spawn_hidden_powershell;
+
+    let dir = TempDir::new().unwrap();
+    let marker = dir.path().join("ok.txt");
+    let script = dir.path().join("test.ps1");
+    let content = format!(
+        "\u{FEFF}Set-Content -LiteralPath '{}' -Value 'updated'",
+        marker.to_string_lossy().replace('\'', "''")
+    );
+    std::fs::write(&script, content).unwrap();
+
+    spawn_hidden_powershell(&script).unwrap();
+
+    let mut found = false;
+    for _ in 0..50 {
+        if marker.is_file() {
+            found = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(found, "script PowerShell oculto não executou no prazo esperado");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "updated");
+}
+
+#[test]
 #[ignore = "Requer acesso à internet (API pública do GitHub)"]
 fn live_github_update_check() {
     use windows_rdp_manager::services::updater::check_latest_release;

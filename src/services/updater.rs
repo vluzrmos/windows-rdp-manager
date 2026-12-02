@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -17,7 +17,7 @@ pub const ALLOWED_HTML_PREFIX: &str = "https://github.com/vluzrmos/windows-rdp-m
 
 const UPDATE_TEMP_DIR_NAME: &str = "windows-rdp-manager-update";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GithubAsset {
@@ -398,6 +398,8 @@ pub fn launch_updater_script(
         .map_err(|e| format!("Falha ao acessar diretório temporário: {e}"))?;
     let script_path = dir.join("apply-update.ps1");
 
+    let log_path = dir.join("update.log");
+    let log_escaped = escape_ps_single_quoted(&log_path.to_string_lossy());
     let source_escaped = escape_ps_single_quoted(&downloaded_path.to_string_lossy());
     let target_escaped = escape_ps_single_quoted(&current_exe.to_string_lossy());
     let installer_flag = if is_installer { "$true" } else { "$false" };
@@ -408,75 +410,105 @@ pub fn launch_updater_script(
 $targetPid = {pid}
 $sourceExe = '{source_escaped}'
 $targetExe = '{target_escaped}'
+$logFile = '{log_escaped}'
 $isInstaller = {installer_flag}
 $relaunchHidden = {hidden_flag}
 $scriptPath = $MyInvocation.MyCommand.Path
 
-try {{
-    Wait-Process -Id $targetPid -Timeout 30 -ErrorAction SilentlyContinue
-}} catch {{}}
-Start-Sleep -Milliseconds 400
-
-if ($isInstaller) {{
-    $proc = Start-Process -FilePath $sourceExe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/FORCE' -PassThru -Wait
-    if ($proc.ExitCode -eq 0 -and (Test-Path -LiteralPath $targetExe)) {{
-        if ($relaunchHidden) {{
-            Start-Process -FilePath $targetExe -ArgumentList '--hidden'
-        }} else {{
-            Start-Process -FilePath $targetExe
-        }}
-    }}
-}} else {{
-    $backupExe = "$targetExe.old"
-    $replaced = $false
-    for ($i = 0; $i -lt 30; $i++) {{
-        try {{
-            if (Test-Path -LiteralPath $backupExe) {{
-                Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
-            }}
-            Move-Item -LiteralPath $targetExe -Destination $backupExe -Force
-            Copy-Item -LiteralPath $sourceExe -Destination $targetExe -Force
-            $replaced = $true
-            break
-        }} catch {{
-            Start-Sleep -Milliseconds 500
-        }}
-    }}
-    if (-not $replaced -and (Test-Path -LiteralPath $backupExe) -and -not (Test-Path -LiteralPath $targetExe)) {{
-        Move-Item -LiteralPath $backupExe -Destination $targetExe -Force -ErrorAction SilentlyContinue
-    }}
-    if (Test-Path -LiteralPath $targetExe) {{
-        if ($relaunchHidden) {{
-            Start-Process -FilePath $targetExe -ArgumentList '--hidden'
-        }} else {{
-            Start-Process -FilePath $targetExe
-        }}
-    }}
-    Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
+function Write-Log([string]$msg) {{
+    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    Add-Content -LiteralPath $logFile -Value "[$ts] $msg" -ErrorAction SilentlyContinue
 }}
 
-Remove-Item -LiteralPath $sourceExe -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+try {{
+    Write-Log "Iniciando atualização (PID=$targetPid, installer=$isInstaller)"
+    for ($i = 0; $i -lt 60; $i++) {{
+        if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{
+            break
+        }}
+        Start-Sleep -Milliseconds 500
+    }}
+    Start-Sleep -Milliseconds 400
+
+    if ($isInstaller) {{
+        Write-Log "Executando instalador silencioso: $sourceExe"
+        $proc = Start-Process -FilePath $sourceExe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/FORCE' -PassThru -Wait
+        Write-Log "Instalador finalizado com ExitCode=$($proc.ExitCode)"
+        if (($null -eq $proc.ExitCode -or $proc.ExitCode -eq 0) -and (Test-Path -LiteralPath $targetExe)) {{
+            if ($relaunchHidden) {{
+                Start-Process -FilePath $targetExe -ArgumentList '--hidden'
+            }} else {{
+                Start-Process -FilePath $targetExe
+            }}
+        }}
+    }} else {{
+        Write-Log "Substituindo binário standalone: $targetExe"
+        $backupExe = "$targetExe.old"
+        $replaced = $false
+        for ($i = 0; $i -lt 30; $i++) {{
+            try {{
+                if (Test-Path -LiteralPath $backupExe) {{
+                    Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
+                }}
+                Move-Item -LiteralPath $targetExe -Destination $backupExe -Force
+                Copy-Item -LiteralPath $sourceExe -Destination $targetExe -Force
+                $replaced = $true
+                break
+            }} catch {{
+                Start-Sleep -Milliseconds 500
+            }}
+        }}
+        if (-not $replaced -and (Test-Path -LiteralPath $backupExe) -and -not (Test-Path -LiteralPath $targetExe)) {{
+            Move-Item -LiteralPath $backupExe -Destination $targetExe -Force -ErrorAction SilentlyContinue
+        }}
+        Write-Log "Substituição concluída (replaced=$replaced)"
+        if (Test-Path -LiteralPath $targetExe) {{
+            if ($relaunchHidden) {{
+                Start-Process -FilePath $targetExe -ArgumentList '--hidden'
+            }} else {{
+                Start-Process -FilePath $targetExe
+            }}
+        }}
+        Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
+    }}
+
+    Remove-Item -LiteralPath $sourceExe -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+}} catch {{
+    Write-Log "ERRO: $($_.Exception.Message)"
+}}
 "#
     );
 
-    fs::write(&script_path, script)
+    // BOM UTF-8 garante que o Windows PowerShell 5.1 interprete corretamente caminhos com acentos
+    let script_with_bom = format!("\u{FEFF}{script}");
+    fs::write(&script_path, script_with_bom)
         .map_err(|e| format!("Falha ao criar script de atualização: {e}"))?;
 
+    spawn_hidden_powershell(&script_path)?;
+
+    Ok(())
+}
+
+/// Executa um script `.ps1` em processo desacoplado e sem janela de console.
+pub fn spawn_hidden_powershell(script_path: &Path) -> Result<(), String> {
     Command::new("powershell.exe")
         .args([
             "-NoProfile",
+            "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-WindowStyle",
             "Hidden",
             "-File",
         ])
-        .arg(&script_path)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .arg(script_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map_err(|e| format!("Falha ao iniciar processo de atualização: {e}"))?;
-
     Ok(())
 }
 
