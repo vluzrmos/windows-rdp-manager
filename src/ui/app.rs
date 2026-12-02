@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use gpui_kit::{
     Window, WindowBounds, WindowHandle, WindowOptions, div, px, rgb, size,
 };
 
+use crate::build_info;
 use crate::models::{
     AppSettings, AutoConnectMode, DEFAULT_RDP_PORT, PingResult, RdpConnection, ScreenMode,
 };
@@ -21,6 +23,7 @@ use crate::platform::{AppEvent, NavigateTarget, autostart, jump_list, keyboard_h
 use crate::services::ironrdp_session::SessionStatus;
 use crate::services::ping;
 use crate::services::storage::{StorageService, now_ms};
+use crate::services::updater::{self, ReleaseInfo, UpdateStatus};
 use crate::ui::actions::{CloseModal, FocusSearch, NewConnection, QuitApp, RefreshPing};
 use crate::ui::connection_grid::{
     filter_and_sort_connections, render_connection_grid, render_empty_state,
@@ -38,6 +41,7 @@ use crate::ui::modals::export_import_modal::{
 };
 use crate::ui::modals::password_modal::{PasswordModalState, render_password_modal};
 use crate::ui::modals::settings_modal::{SettingsModalState, render_settings_modal};
+use crate::ui::modals::update_modal::render_update_modal;
 use crate::ui::sidebar::render_sidebar;
 use crate::ui::theme;
 use crate::ui::title_bar::render_title_bar;
@@ -90,7 +94,13 @@ pub struct RdpManagerApp {
     pub export_import_modal: Option<ExportImportModalState>,
     pub settings_modal: Option<SettingsModalState>,
     pub is_about_open: bool,
+    pub is_update_modal_open: bool,
     pub connection_to_delete: Option<String>,
+
+    // Auto-update
+    pub update_status: UpdateStatus,
+    update_timer_gen: u64,
+    started_hidden: bool,
 
     // Toast & Timers
     pub toast: Option<ToastMessage>,
@@ -156,7 +166,11 @@ impl RdpManagerApp {
             export_import_modal: None,
             settings_modal: None,
             is_about_open: false,
+            is_update_modal_open: false,
             connection_to_delete: None,
+            update_status: UpdateStatus::Idle,
+            update_timer_gen: 0,
+            started_hidden: cli.hidden,
             toast: None,
             toast_seq: 0,
             ping_timer_gen: 0,
@@ -174,6 +188,14 @@ impl RdpManagerApp {
             app.trigger_batch_ping(cx);
         }
         app.restart_auto_ping_timer(cx);
+
+        // Limpa temporários de atualizações anteriores e inicia verificação de updates
+        cx.background_executor()
+            .spawn(async {
+                updater::cleanup_old_update_files();
+            })
+            .detach();
+        app.restart_auto_update_timer(true, cx);
 
         // Escuta eventos da bandeja e do Named Pipe (single instance)
         let window_handle = window.window_handle();
@@ -341,6 +363,7 @@ impl RdpManagerApp {
         self.settings = self.storage.get_settings();
         self.sync_jump_list_and_tray();
         self.restart_auto_ping_timer(cx);
+        self.restart_auto_update_timer(false, cx);
         cx.notify();
     }
 
@@ -891,6 +914,14 @@ impl RdpManagerApp {
         } else {
             cx.notify();
         }
+
+        if self.sessions.is_empty()
+            && self.settings.auto_update_enabled
+            && self.settings.auto_update_in_background
+            && let UpdateStatus::ReadyToInstall { release, file_path } = self.update_status.clone()
+        {
+            self.apply_downloaded_update(release, file_path, self.started_hidden, cx);
+        }
     }
 
     pub fn disconnect_all_sessions(&mut self, cx: &mut Context<Self>) {
@@ -1018,6 +1049,247 @@ impl RdpManagerApp {
             }
         })
         .detach();
+    }
+
+    fn restart_auto_update_timer(&mut self, check_on_startup: bool, cx: &mut Context<Self>) {
+        self.update_timer_gen += 1;
+        let timer_gen = self.update_timer_gen;
+
+        if !self.settings.auto_check_updates {
+            return;
+        }
+
+        // Verifica periodicamente a cada 4 horas
+        const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+        const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(5);
+
+        cx.spawn(async move |this, cx| {
+            if check_on_startup {
+                cx.background_executor().timer(STARTUP_CHECK_DELAY).await;
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        if app.update_timer_gen != timer_gen || !app.settings.auto_check_updates {
+                            return false;
+                        }
+                        app.check_for_updates(false, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    return;
+                }
+            }
+
+            loop {
+                cx.background_executor().timer(UPDATE_CHECK_INTERVAL).await;
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        if app.update_timer_gen != timer_gen || !app.settings.auto_check_updates {
+                            return false;
+                        }
+                        app.check_for_updates(false, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.update_status.is_busy()
+            || matches!(self.update_status, UpdateStatus::ReadyToInstall { .. })
+        {
+            if manual && self.update_status.release().is_some() {
+                self.is_update_modal_open = true;
+                cx.notify();
+            }
+            return;
+        }
+
+        self.update_status = UpdateStatus::Checking;
+        cx.notify();
+
+        let current_version = build_info::APP_VERSION;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { updater::check_latest_release(current_version) })
+                .await;
+
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(Some(release)) => {
+                    let silent_bg = !manual
+                        && app.settings.auto_update_enabled
+                        && app.settings.auto_update_in_background;
+                    if silent_bg {
+                        app.start_download_update(release, true, cx);
+                    } else {
+                        let ver = release.version.clone();
+                        app.update_status = UpdateStatus::Available(release);
+                        app.is_update_modal_open = true;
+                        app.show_toast(
+                            format!("Nova versão v{ver} disponível!"),
+                            ToastKind::Info,
+                            cx,
+                        );
+                    }
+                }
+                Ok(None) => {
+                    app.update_status = UpdateStatus::UpToDate;
+                    if manual {
+                        app.show_toast(
+                            "Você já está usando a versão mais recente.",
+                            ToastKind::Success,
+                            cx,
+                        );
+                    } else {
+                        cx.notify();
+                    }
+                }
+                Err(err) => {
+                    app.update_status = UpdateStatus::Error(err.clone());
+                    if manual {
+                        app.show_toast(
+                            format!("Erro ao verificar atualizações: {err}"),
+                            ToastKind::Error,
+                            cx,
+                        );
+                    } else {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_and_install_update(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        match self.update_status.clone() {
+            UpdateStatus::ReadyToInstall { release, file_path } => {
+                self.apply_downloaded_update(release, file_path, false, cx);
+            }
+            UpdateStatus::Available(release) => {
+                self.start_download_update(release, false, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn start_download_update(
+        &mut self,
+        release: ReleaseInfo,
+        auto_apply_silent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_status = UpdateStatus::Downloading {
+            release: release.clone(),
+            downloaded: 0,
+            total: release.asset_size,
+        };
+        cx.notify();
+
+        let (prog_tx, prog_rx) = async_channel::unbounded::<(u64, u64)>();
+        let rel_for_progress = release.clone();
+        cx.spawn(async move |this, cx| {
+            while let Ok((downloaded, total)) = prog_rx.recv().await {
+                let updated = this
+                    .update(cx, |app, cx| {
+                        if matches!(app.update_status, UpdateStatus::Downloading { .. }) {
+                            app.update_status = UpdateStatus::Downloading {
+                                release: rel_for_progress.clone(),
+                                downloaded,
+                                total,
+                            };
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !updated {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let rel_for_dl = release.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let res = updater::download_release(&rel_for_dl, |downloaded, total| {
+                        let _ = prog_tx.try_send((downloaded, total));
+                    });
+                    drop(prog_tx);
+                    res
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(file_path) => {
+                    if auto_apply_silent {
+                        if app.sessions.is_empty() {
+                            app.apply_downloaded_update(release, file_path, app.started_hidden, cx);
+                        } else {
+                            let ver = release.version.clone();
+                            app.update_status = UpdateStatus::ReadyToInstall { release, file_path };
+                            app.show_toast(
+                                format!(
+                                    "Atualização v{ver} baixada — será aplicada ao encerrar as sessões RDP."
+                                ),
+                                ToastKind::Info,
+                                cx,
+                            );
+                        }
+                    } else {
+                        app.apply_downloaded_update(release, file_path, false, cx);
+                    }
+                }
+                Err(err) => {
+                    app.update_status = UpdateStatus::Available(release);
+                    app.show_toast(
+                        format!("Falha ao baixar atualização: {err}"),
+                        ToastKind::Error,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_downloaded_update(
+        &mut self,
+        release: ReleaseInfo,
+        file_path: PathBuf,
+        relaunch_hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_status = UpdateStatus::Installing(release.clone());
+        cx.notify();
+
+        match updater::launch_updater_script(&file_path, release.is_installer, relaunch_hidden) {
+            Ok(()) => {
+                self.is_quitting = true;
+                self.tray.take();
+                self.disconnect_all_sessions(cx);
+                cx.quit();
+            }
+            Err(err) => {
+                self.update_status = UpdateStatus::ReadyToInstall { release, file_path };
+                self.show_toast(
+                    format!("Erro ao iniciar atualização: {err}"),
+                    ToastKind::Error,
+                    cx,
+                );
+            }
+        }
     }
 
     pub fn submit_export_backup(&mut self, cx: &mut Context<Self>) {
@@ -1162,6 +1434,13 @@ impl RdpManagerApp {
         let prev_autostart = self.settings.start_with_windows;
         updated.start_with_windows = modal.start_with_windows;
         updated.confirm_before_delete = modal.confirm_before_delete;
+        updated.auto_check_updates = modal.auto_check_updates;
+        updated.auto_update_enabled = modal.auto_update_enabled;
+        updated.auto_update_in_background = if modal.auto_update_enabled {
+            modal.auto_update_in_background
+        } else {
+            false
+        };
         let grp = modal.default_group.read(cx).value().trim().to_string();
         updated.default_group = if grp.is_empty() {
             "Geral".to_string()
@@ -1186,6 +1465,7 @@ impl RdpManagerApp {
                 self.settings_modal = None;
                 self.sync_jump_list_and_tray();
                 self.restart_auto_ping_timer(cx);
+                self.restart_auto_update_timer(false, cx);
                 self.show_toast("Configurações salvas!", ToastKind::Success, cx);
             }
             Err(err) => {
@@ -1209,12 +1489,15 @@ impl RdpManagerApp {
             || self.export_import_modal.is_some()
             || self.settings_modal.is_some()
             || self.is_about_open
+            || self.is_update_modal_open
             || self.connection_to_delete.is_some()
     }
 
     fn close_top_modal(&mut self, cx: &mut Context<Self>) {
         if self.connection_to_delete.is_some() {
             self.connection_to_delete = None;
+        } else if self.is_update_modal_open {
+            self.is_update_modal_open = false;
         } else if self.is_about_open {
             self.is_about_open = false;
         } else if self.password_modal.is_some() {
@@ -1301,7 +1584,7 @@ impl Render for RdpManagerApp {
                     cx.notify();
                 }
             }))
-            .child(render_title_bar(window, cx))
+            .child(render_title_bar(self, window, cx))
             .when(has_docked_tabs, |el| el.child(render_tab_bar(self, cx)))
             .child(match active_session_view {
                 Some(session_el) => div()
@@ -1354,9 +1637,13 @@ impl Render for RdpManagerApp {
                 el.child(render_export_import_modal(modal, cx))
             })
             .when_some(self.settings_modal.as_ref(), |el, modal| {
-                el.child(render_settings_modal(modal, cx))
+                let is_checking = matches!(self.update_status, UpdateStatus::Checking);
+                el.child(render_settings_modal(modal, is_checking, cx))
             })
-            .when(self.is_about_open, |el| el.child(render_about_modal(cx)))
+            .when(self.is_about_open, |el| el.child(render_about_modal(self, cx)))
+            .when(self.is_update_modal_open, |el| {
+                el.child(render_update_modal(self, cx))
+            })
             .when_some(self.connection_to_delete.as_ref(), |el, target_id| {
                 el.child(render_delete_confirm_modal(target_id, cx))
             })

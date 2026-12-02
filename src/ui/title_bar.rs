@@ -3,12 +3,14 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Image, ImageFormat, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, px, rgb,
 };
 
 use crate::platform::window_control;
+use crate::services::updater::UpdateStatus;
 use crate::ui::app::RdpManagerApp;
 use crate::ui::theme;
 
@@ -19,11 +21,60 @@ pub fn app_icon_image() -> Arc<Image> {
 }
 
 pub fn render_title_bar(
+    app: &RdpManagerApp,
     window: &mut Window,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
     let is_maximized = window_control::hwnd_from_window(window)
         .is_some_and(window_control::is_window_maximized);
+
+    let update_pill: Option<AnyElement> = match &app.update_status {
+        UpdateStatus::Available(rel) => Some(render_update_pill(
+            format!("Atualização v{}", rel.version),
+            "Nova atualização disponível — clique para ver detalhes",
+            theme::EMERALD_950,
+            theme::EMERALD_800,
+            theme::EMERALD_400,
+            cx,
+        )),
+        UpdateStatus::Downloading {
+            release,
+            downloaded,
+            total,
+        } => {
+            let label = if *total > 0 {
+                let pct = ((*downloaded as f64 / *total as f64) * 100.0).round() as u64;
+                format!("Baixando v{} ({pct}%)", release.version)
+            } else {
+                format!("Baixando v{}...", release.version)
+            };
+            Some(render_update_pill(
+                label,
+                "Download de atualização em andamento — clique para acompanhar",
+                theme::BLUE_950,
+                theme::BLUE_900,
+                theme::BLUE_300,
+                cx,
+            ))
+        }
+        UpdateStatus::ReadyToInstall { release, .. } => Some(render_update_pill(
+            format!("Reiniciar p/ v{}", release.version),
+            "Atualização baixada — clique para reiniciar e instalar",
+            theme::EMERALD_950,
+            theme::EMERALD_800,
+            theme::EMERALD_400,
+            cx,
+        )),
+        UpdateStatus::Installing(rel) => Some(render_update_pill(
+            format!("Instalando v{}...", rel.version),
+            "Aplicando atualização...",
+            theme::EMERALD_950,
+            theme::EMERALD_800,
+            theme::EMERALD_400,
+            cx,
+        )),
+        _ => None,
+    };
 
     div()
         .h(px(40.))
@@ -82,6 +133,7 @@ pub fn render_title_bar(
                         .child("DPAPI Protegido"),
                 ),
         )
+        .when_some(update_pill, |el, pill| el.child(pill))
         .child(
             div()
                 .flex()
@@ -159,5 +211,41 @@ pub fn render_title_bar(
                         .child(Icon::new(IconName::X).size(px(15.))),
                 ),
         )
+        .into_any_element()
+}
+
+fn render_update_pill(
+    label: String,
+    tooltip_text: &'static str,
+    bg_color: u32,
+    border_color: u32,
+    text_color: u32,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    div()
+        .id("titlebar-update-pill")
+        .mr(px(8.))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .bg(theme::color_alpha(bg_color, 0.85))
+        .border_1()
+        .border_color(theme::color_alpha(border_color, 0.85))
+        .hover(move |s| s.bg(rgb(bg_color)).border_color(rgb(text_color)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .text_size(px(11.))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(rgb(text_color))
+        .cursor_pointer()
+        .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.is_update_modal_open = true;
+            cx.notify();
+        }))
+        .child(Icon::new(IconName::Download).size(px(12.)).text_color(rgb(text_color)))
+        .child(label)
         .into_any_element()
 }

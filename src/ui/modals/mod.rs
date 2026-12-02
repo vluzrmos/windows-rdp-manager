@@ -4,6 +4,7 @@ pub mod delete_confirm_modal;
 pub mod export_import_modal;
 pub mod password_modal;
 pub mod settings_modal;
+pub mod update_modal;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;

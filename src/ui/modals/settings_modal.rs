@@ -26,6 +26,9 @@ pub struct SettingsModalState {
     pub close_to_tray: bool,
     pub start_with_windows: bool,
     pub confirm_before_delete: bool,
+    pub auto_check_updates: bool,
+    pub auto_update_enabled: bool,
+    pub auto_update_in_background: bool,
     pub default_group: Entity<InputState>,
     pub capture_dir: Entity<InputState>,
 }
@@ -67,6 +70,9 @@ impl SettingsModalState {
             close_to_tray: settings.close_to_tray,
             start_with_windows: settings.start_with_windows,
             confirm_before_delete: settings.confirm_before_delete,
+            auto_check_updates: settings.auto_check_updates,
+            auto_update_enabled: settings.auto_update_enabled,
+            auto_update_in_background: settings.auto_update_in_background,
             default_group,
             capture_dir,
         }
@@ -75,6 +81,7 @@ impl SettingsModalState {
 
 pub fn render_settings_modal(
     state: &SettingsModalState,
+    is_checking_updates: bool,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
     let header = modal_header(
@@ -279,6 +286,108 @@ pub fn render_settings_modal(
                             ),
                     )
                 }),
+        )
+        // Atualizações
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(field_label("Atualizações (GitHub Releases)"))
+                        .child(
+                            div()
+                                .id("sett-check-updates-now")
+                                .px(px(10.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .bg(rgb(theme::BG_SLATE_800))
+                                .border_1()
+                                .border_color(rgb(theme::BORDER_SLATE_700))
+                                .text_size(px(11.))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(rgb(if is_checking_updates {
+                                    theme::TEXT_SLATE_500
+                                } else {
+                                    theme::BLUE_400
+                                }))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.))
+                                .when(!is_checking_updates, |s| {
+                                    s.cursor_pointer().hover(|h| {
+                                        h.bg(rgb(theme::BG_SLATE_700))
+                                            .text_color(rgb(theme::TEXT_WHITE))
+                                    })
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_for_updates(true, cx);
+                                }))
+                                .child(Icon::new(IconName::RefreshCw).size(px(12.)))
+                                .child(if is_checking_updates {
+                                    "Verificando..."
+                                } else {
+                                    "Verificar agora"
+                                }),
+                        ),
+                )
+                .child(toggle_card(
+                    "sett-auto-check-updates",
+                    state.auto_check_updates,
+                    false,
+                    "Verificação automática de atualizações",
+                    "Verifica no GitHub ao iniciar e periodicamente se há uma versão mais recente disponível",
+                    cx.listener(|this, checked, _, cx| {
+                        if let Some(m) = &mut this.settings_modal {
+                            m.auto_check_updates = *checked;
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(toggle_card(
+                    "sett-auto-update-enabled",
+                    state.auto_update_enabled,
+                    false,
+                    "Atualização automática",
+                    "Permite atualizar o aplicativo automaticamente a partir do último release do GitHub",
+                    cx.listener(|this, checked, _, cx| {
+                        if let Some(m) = &mut this.settings_modal {
+                            m.auto_update_enabled = *checked;
+                            if !*checked {
+                                m.auto_update_in_background = false;
+                            }
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(
+                    div().w_full().pl(px(16.)).child(toggle_card(
+                        "sett-auto-update-bg",
+                        state.auto_update_enabled && state.auto_update_in_background,
+                        !state.auto_update_enabled,
+                        "Baixar e atualizar automaticamente em segundo plano",
+                        if state.auto_update_enabled {
+                            "Baixa e aplica a atualização sozinho sem pedir confirmação (quando desmarcado, notifica e pede confirmação antes de atualizar)"
+                        } else {
+                            "Requer \"Atualização automática\" ativo"
+                        },
+                        cx.listener(|this, checked, _, cx| {
+                            if let Some(m) = &mut this.settings_modal {
+                                m.auto_update_in_background = *checked;
+                                cx.notify();
+                            }
+                        }),
+                    )),
+                ),
         )
         // Geral
         .child(

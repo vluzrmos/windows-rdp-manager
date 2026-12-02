@@ -618,3 +618,90 @@ fn capture_screenshot_and_avi_recording() {
     assert!(avi_bytes.windows(4).any(|w| w == b"MJPG"));
     assert!(avi_bytes.windows(4).any(|w| w == b"idx1"));
 }
+
+#[test]
+fn updater_semver_and_asset_selection() {
+    use windows_rdp_manager::services::updater::{
+        GithubAsset, format_bytes, is_newer_version, is_valid_download_url, parse_semver,
+        select_release_asset,
+    };
+
+    assert_eq!(parse_semver("1.6.7"), Some((1, 6, 7)));
+    assert_eq!(parse_semver("v1.6.8"), Some((1, 6, 8)));
+    assert_eq!(parse_semver("V2.0.0-rc.1"), Some((2, 0, 0)));
+    assert_eq!(parse_semver("1.7"), Some((1, 7, 0)));
+    assert_eq!(parse_semver("invalid"), None);
+
+    assert!(is_newer_version("1.6.7", "v1.6.8"));
+    assert!(is_newer_version("1.6.7", "1.10.0"));
+    assert!(is_newer_version("1.6.7", "2.0.0"));
+    assert!(!is_newer_version("1.6.7", "v1.6.7"));
+    assert!(!is_newer_version("1.6.8", "v1.6.7"));
+
+    assert!(is_valid_download_url(
+        "https://github.com/vluzrmos/windows-rdp-manager/releases/download/v1.6.8/app.exe"
+    ));
+    assert!(!is_valid_download_url(
+        "https://evil.example.com/releases/download/v1.6.8/app.exe"
+    ));
+
+    let assets = vec![
+        GithubAsset {
+            name: "Windows-RDP-Manager-v1.6.8-build42-win-x64-setup.exe".into(),
+            browser_download_url: "https://github.com/vluzrmos/windows-rdp-manager/releases/download/v1.6.8/Windows-RDP-Manager-v1.6.8-build42-win-x64-setup.exe".into(),
+            size: 15_000_000,
+        },
+        GithubAsset {
+            name: "Windows-RDP-Manager-v1.6.8-build42-win-x64.exe".into(),
+            browser_download_url: "https://github.com/vluzrmos/windows-rdp-manager/releases/download/v1.6.8/Windows-RDP-Manager-v1.6.8-build42-win-x64.exe".into(),
+            size: 14_000_000,
+        },
+        GithubAsset {
+            name: "malicious-setup.exe".into(),
+            browser_download_url: "https://evil.example.com/malicious-setup.exe".into(),
+            size: 1000,
+        },
+    ];
+
+    let (setup_asset, is_installer) = select_release_asset(&assets, true).unwrap();
+    assert!(is_installer);
+    assert!(setup_asset.name.ends_with("-setup.exe"));
+
+    let (standalone_asset, is_installer) = select_release_asset(&assets, false).unwrap();
+    assert!(!is_installer);
+    assert!(standalone_asset.name.ends_with("-win-x64.exe"));
+
+    assert_eq!(format_bytes(512), "512 B");
+    assert_eq!(format_bytes(2048), "2 KB");
+    assert_eq!(format_bytes(10 * 1024 * 1024), "10.0 MB");
+}
+
+#[test]
+fn settings_update_defaults_and_backwards_compat() {
+    use windows_rdp_manager::models::AppSettings;
+
+    // Default: verificação automática, atualização automática e segundo plano ativos
+    let defaults = AppSettings::default();
+    assert!(defaults.auto_check_updates);
+    assert!(defaults.auto_update_enabled);
+    assert!(defaults.auto_update_in_background);
+
+    // JSON legado sem os campos de atualização deve deserializar com padrão true
+    let legacy_json = r#"{"defaultGroup":"Prod","minimizeToTray":true}"#;
+    let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(parsed.default_group, "Prod");
+    assert!(parsed.auto_check_updates);
+    assert!(parsed.auto_update_enabled);
+    assert!(parsed.auto_update_in_background);
+
+    // Desativando explicitamente
+    let disabled_json = r#"{
+        "autoCheckUpdates": false,
+        "autoUpdateEnabled": false,
+        "autoUpdateInBackground": false
+    }"#;
+    let parsed_disabled: AppSettings = serde_json::from_str(disabled_json).unwrap();
+    assert!(!parsed_disabled.auto_check_updates);
+    assert!(!parsed_disabled.auto_update_enabled);
+    assert!(!parsed_disabled.auto_update_in_background);
+}

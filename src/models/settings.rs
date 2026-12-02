@@ -23,6 +23,12 @@ pub struct AppSettings {
     pub default_group: String,
     #[serde(default)]
     pub capture_dir: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_in_background: bool,
     #[serde(default)]
     pub master_password_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +50,9 @@ impl Default for AppSettings {
             confirm_before_delete: true,
             default_group: "Geral".to_string(),
             capture_dir: String::new(),
+            auto_check_updates: true,
+            auto_update_enabled: true,
+            auto_update_in_background: true,
             master_password_enabled: false,
             salt: None,
             password_verifier_hash: None,
