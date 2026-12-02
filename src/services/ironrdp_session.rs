@@ -244,7 +244,7 @@ pub fn build_ironrdp_config(
         .with_destination(Destination::from_parts(host, conn.effective_port()))
         .with_username(conn.username.clone())
         .with_password(password.to_string())
-        .with_client_build(2600)
+        .with_client_build(19041)
         .with_client_dir(r"C:\Windows\System32")
         .with_client_name(client_name)
         .with_platform(MajorPlatformType::WINDOWS)

@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -85,7 +85,9 @@ pub struct RdpSession {
 
     last_modifiers: Modifiers,
     resize_gen: u64,
+    base_desktop_size: (u16, u16),
     last_requested_size: (u16, u16),
+    suppress_black_until: Option<Instant>,
     connection_gen: u64,
     pill_offset_x: f32,
     pill_drag_start: Option<(f32, f32)>,
@@ -137,7 +139,9 @@ impl RdpSession {
             region_selection: None,
             last_modifiers: Modifiers::default(),
             resize_gen: 0,
+            base_desktop_size: (0, 0),
             last_requested_size: (0, 0),
+            suppress_black_until: None,
             connection_gen: 0,
             pill_offset_x: 0.0,
             pill_drag_start: None,
@@ -169,7 +173,9 @@ impl RdpSession {
         let conn_gen = self.connection_gen;
 
         let desktop_size = resolve_initial_desktop_size(&self.conn, initial_viewport);
+        self.base_desktop_size = desktop_size;
         self.last_requested_size = desktop_size;
+        self.suppress_black_until = None;
         self.status = SessionStatus::Connecting;
         self.last_modifiers = Modifiers::default();
         self.last_pointer = RemotePointerUpdate::Default;
@@ -433,17 +439,56 @@ impl RdpSession {
     }
 
     pub fn set_scaling_mode(&mut self, mode: ScalingMode, cx: &mut Context<Self>) {
+        let prev_mode = self.scaling_mode;
         self.open_menu = None;
         self.scaling_mode = mode;
         self.scroll_handle.set_offset(Point::default());
-        if mode == ScalingMode::AutoResize && self.status == SessionStatus::Connected {
-            self.last_requested_size = (self.frame_size.0 as u16, self.frame_size.1 as u16);
-            let bounds = self.canvas_bounds.get();
-            let bw = f32::from(bounds.size.width).round().max(0.0) as u16;
-            let bh = f32::from(bounds.size.height).round().max(0.0) as u16;
-            self.schedule_remote_resize(bw, bh, cx);
+        // Cancela qualquer resize pendente do modo anterior.
+        self.resize_gen = self.resize_gen.wrapping_add(1);
+
+        if self.status == SessionStatus::Connected {
+            match mode {
+                ScalingMode::AutoResize => {
+                    self.last_requested_size = (self.frame_size.0 as u16, self.frame_size.1 as u16);
+                    let bounds = self.canvas_bounds.get();
+                    let bw = f32::from(bounds.size.width).round().max(0.0) as u16;
+                    let bh = f32::from(bounds.size.height).round().max(0.0) as u16;
+                    self.send_remote_resize_now(bw, bh);
+                }
+                ScalingMode::RealScale | ScalingMode::FitWindow
+                    if prev_mode == ScalingMode::AutoResize =>
+                {
+                    let (base_w, base_h) = self.base_desktop_size;
+                    if base_w >= 320
+                        && base_h >= 200
+                        && (u32::from(base_w), u32::from(base_h)) != self.frame_size
+                    {
+                        self.last_requested_size =
+                            (self.frame_size.0 as u16, self.frame_size.1 as u16);
+                        self.send_remote_resize_now(base_w, base_h);
+                    }
+                }
+                _ => {}
+            }
         }
         cx.notify();
+    }
+
+    fn send_remote_resize_now(&mut self, raw_w: u16, raw_h: u16) {
+        if !matches!(self.status, SessionStatus::Connected) || raw_w < 320 || raw_h < 200 {
+            return;
+        }
+        let target = (clamp_even_dimension(raw_w), clamp_even_dimension(raw_h));
+        if target == self.last_requested_size
+            && (u32::from(target.0), u32::from(target.1)) == self.frame_size
+        {
+            return;
+        }
+        if let Some(handle) = &self.handle {
+            self.last_requested_size = target;
+            self.suppress_black_until = Some(Instant::now() + Duration::from_millis(1500));
+            handle.send_resize(target.0, target.1, 100);
+        }
     }
 
     fn schedule_remote_resize(&mut self, raw_w: u16, raw_h: u16, cx: &mut Context<Self>) {
@@ -465,7 +510,7 @@ impl RdpSession {
 
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(300))
+                .timer(Duration::from_millis(350))
                 .await;
             let _ = this.update(cx, |session, _| {
                 if session.resize_gen == resize_token
@@ -474,6 +519,8 @@ impl RdpSession {
                     && let Some(handle) = &session.handle
                 {
                     session.last_requested_size = pending;
+                    session.suppress_black_until =
+                        Some(Instant::now() + Duration::from_millis(1500));
                     handle.send_resize(pending.0, pending.1, 100);
                 }
             });
@@ -522,6 +569,20 @@ impl RdpSession {
     fn handle_session_event(&mut self, evt: SessionEvent, cx: &mut Context<Self>) {
         match evt {
             SessionEvent::Frame { bgra, width, height } => {
+                // Durante a reativação de resize no RDP, o IronRDP recria o framebuffer zerado
+                // (todo preto) antes do Windows redesenhar a área de trabalho. Mantemos o último
+                // frame válido na tela até chegar conteúdo real ou expirar a janela de supressão.
+                if let Some(until) = self.suppress_black_until {
+                    if Instant::now() < until
+                        && self.current_frame.is_some()
+                        && is_nearly_black_frame(&bgra)
+                    {
+                        return;
+                    }
+                    if !is_nearly_black_frame(&bgra) || Instant::now() >= until {
+                        self.suppress_black_until = None;
+                    }
+                }
                 let raw_arc = Arc::new(bgra.clone());
                 if let Some(rgba_img) = RgbaImage::from_raw(width, height, bgra) {
                     let render_img = Arc::new(RenderImage::new(smallvec::smallvec![
@@ -2026,6 +2087,26 @@ impl RdpSession {
     }
 }
 
+fn is_nearly_black_frame(bgra: &[u8]) -> bool {
+    let pixel_count = bgra.len() / 4;
+    if pixel_count == 0 {
+        return true;
+    }
+    let step = (pixel_count / 512).max(1);
+    let mut sampled = 0usize;
+    let mut non_black = 0usize;
+    let mut idx = 0usize;
+    while idx < pixel_count {
+        let off = idx * 4;
+        if bgra[off] > 4 || bgra[off + 1] > 4 || bgra[off + 2] > 4 {
+            non_black += 1;
+        }
+        sampled += 1;
+        idx += step;
+    }
+    sampled > 0 && non_black * 50 < sampled
+}
+
 fn is_modifier_key_name(key_lower: &str) -> bool {
     matches!(
         key_lower,
@@ -2639,5 +2720,17 @@ mod tests {
         let explicit_auto: RdpDisplayConfig =
             serde_json::from_str(r#"{"smartSizing":true,"scalingMode":"auto_resize"}"#).unwrap();
         assert_eq!(explicit_auto.effective_scaling_mode(), ScalingMode::AutoResize);
+
+        // Black-frame detection during RDP resize reactivation
+        let black = vec![0u8; 640 * 480 * 4];
+        assert!(is_nearly_black_frame(&black));
+        let mut desktop = vec![0u8; 640 * 480 * 4];
+        for px in desktop.chunks_exact_mut(4) {
+            px[0] = 30;
+            px[1] = 60;
+            px[2] = 120;
+            px[3] = 255;
+        }
+        assert!(!is_nearly_black_frame(&desktop));
     }
 }
