@@ -8,11 +8,12 @@ use gpui_kit::{
     rgb,
 };
 
+use crate::models::ScalingMode;
 use crate::platform::{AppEvent, window_control};
 use crate::services::ironrdp_session::SessionStatus;
 use crate::ui::rdp_session::{
-    CaptureActionKind, CaptureMenuKind, RdpSession, ToolbarButtonTone, capture_menu_button,
-    toolbar_icon_button,
+    CaptureActionKind, RdpSession, SessionMenuKind, ToolbarButtonTone, capture_menu_button,
+    scaling_menu_button, toolbar_icon_button,
 };
 use crate::ui::theme;
 
@@ -124,9 +125,9 @@ impl DetachedSessionWindow {
             SessionStatus::Disconnected(_) => theme::ROSE_400,
         };
         let is_disconnected = matches!(session.status, SessionStatus::Disconnected(_));
-        let smart_sizing = session.smart_sizing;
+        let scaling_mode = session.scaling_mode;
         let is_recording = session.is_recording();
-        let open_capture_menu = session.open_capture_menu;
+        let open_menu = session.open_menu;
         let is_max = window_control::hwnd_from_window(window)
             .map(window_control::is_window_maximized)
             .unwrap_or(false);
@@ -184,17 +185,17 @@ impl DetachedSessionWindow {
                         SharedString::from(format!("det-screenshot-{id}")),
                         IconName::Camera,
                         "Capturar tela (PNG + área de transferência)",
-                        if open_capture_menu == Some(CaptureMenuKind::Screenshot) {
+                        if open_menu == Some(SessionMenuKind::Screenshot) {
                             ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
-                        open_capture_menu == Some(CaptureMenuKind::Screenshot),
+                        open_menu == Some(SessionMenuKind::Screenshot),
                         "Tela inteira",
                         "Selecionar área...",
                         cx.listener(|this, _, _, cx| {
                             this.session
-                                .update(cx, |s, cx| s.toggle_capture_menu(CaptureMenuKind::Screenshot, cx));
+                                .update(cx, |s, cx| s.toggle_menu(SessionMenuKind::Screenshot, cx));
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.session
@@ -220,17 +221,17 @@ impl DetachedSessionWindow {
                         },
                         if is_recording {
                             ToolbarButtonTone::Recording
-                        } else if open_capture_menu == Some(CaptureMenuKind::Record) {
+                        } else if open_menu == Some(SessionMenuKind::Record) {
                             ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
-                        !is_recording && open_capture_menu == Some(CaptureMenuKind::Record),
+                        !is_recording && open_menu == Some(SessionMenuKind::Record),
                         "Gravar tela inteira",
                         "Gravar área selecionada...",
                         cx.listener(|this, _, _, cx| {
                             this.session
-                                .update(cx, |s, cx| s.toggle_capture_menu(CaptureMenuKind::Record, cx));
+                                .update(cx, |s, cx| s.toggle_menu(SessionMenuKind::Record, cx));
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.session
@@ -242,21 +243,28 @@ impl DetachedSessionWindow {
                             });
                         }),
                     ))
-                    .child(toolbar_icon_button(
-                        SharedString::from(format!("det-smart-{id}")),
-                        IconName::Monitor,
-                        if smart_sizing {
-                            "Escala: Ajustado à janela"
-                        } else {
-                            "Escala: 1:1 (automático)"
-                        },
-                        if smart_sizing {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
+                    .child(scaling_menu_button(
+                        SharedString::from(format!("det-scaling-{id}")),
+                        scaling_mode,
+                        open_menu == Some(SessionMenuKind::Scaling),
                         cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| s.toggle_smart_sizing(cx));
+                            this.session
+                                .update(cx, |s, cx| s.toggle_menu(SessionMenuKind::Scaling, cx));
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |s, cx| {
+                                s.set_scaling_mode(ScalingMode::RealScale, cx)
+                            });
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |s, cx| {
+                                s.set_scaling_mode(ScalingMode::FitWindow, cx)
+                            });
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |s, cx| {
+                                s.set_scaling_mode(ScalingMode::AutoResize, cx)
+                            });
                         }),
                     ))
                     .when(is_disconnected, |el| {

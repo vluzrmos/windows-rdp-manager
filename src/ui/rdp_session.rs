@@ -18,7 +18,7 @@ use gpui_kit::{
 use image::{Frame as ImageFrame, RgbaImage};
 use zeroize::Zeroizing;
 
-use crate::models::connection::RdpConnection;
+use crate::models::connection::{RdpConnection, ScalingMode};
 use crate::platform::{AppEvent, keyboard_hook, remote_cursor, window_control};
 use crate::services::capture::{self, CaptureRegion, SessionRecorder};
 use crate::services::ironrdp_session::{
@@ -34,9 +34,10 @@ const PILL_EDGE_MARGIN: f32 = 8.0;
 const MIN_SELECTION_PX: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaptureMenuKind {
+pub enum SessionMenuKind {
     Screenshot,
     Record,
+    Scaling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +59,7 @@ pub struct RdpSession {
     pub conn: RdpConnection,
     pub password: Zeroizing<String>,
     pub status: SessionStatus,
-    pub smart_sizing: bool,
+    pub scaling_mode: ScalingMode,
     pub is_fullscreen: bool,
     pub is_detached: bool,
 
@@ -79,10 +80,12 @@ pub struct RdpSession {
     recorder: Option<SessionRecorder>,
     capture_notice: Option<(String, bool)>,
     capture_notice_gen: u64,
-    pub open_capture_menu: Option<CaptureMenuKind>,
+    pub open_menu: Option<SessionMenuKind>,
     region_selection: Option<RegionSelectionState>,
 
     last_modifiers: Modifiers,
+    resize_gen: u64,
+    last_requested_size: (u16, u16),
     connection_gen: u64,
     pill_offset_x: f32,
     pill_drag_start: Option<(f32, f32)>,
@@ -107,12 +110,12 @@ impl RdpSession {
         storage: Arc<StorageService>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let smart_sizing = conn.display.smart_sizing;
+        let scaling_mode = conn.display.effective_scaling_mode();
         Self {
             conn,
             password: Zeroizing::new(String::new()),
             status: SessionStatus::Connecting,
-            smart_sizing,
+            scaling_mode,
             is_fullscreen: false,
             is_detached: false,
             current_frame: None,
@@ -130,9 +133,11 @@ impl RdpSession {
             recorder: None,
             capture_notice: None,
             capture_notice_gen: 0,
-            open_capture_menu: None,
+            open_menu: None,
             region_selection: None,
             last_modifiers: Modifiers::default(),
+            resize_gen: 0,
+            last_requested_size: (0, 0),
             connection_gen: 0,
             pill_offset_x: 0.0,
             pill_drag_start: None,
@@ -164,6 +169,7 @@ impl RdpSession {
         let conn_gen = self.connection_gen;
 
         let desktop_size = resolve_initial_desktop_size(&self.conn, initial_viewport);
+        self.last_requested_size = desktop_size;
         self.status = SessionStatus::Connecting;
         self.last_modifiers = Modifiers::default();
         self.last_pointer = RemotePointerUpdate::Default;
@@ -229,28 +235,28 @@ impl RdpSession {
         self.recorder.is_some()
     }
 
-    pub fn toggle_capture_menu(&mut self, kind: CaptureMenuKind, cx: &mut Context<Self>) {
-        if kind == CaptureMenuKind::Record && self.recorder.is_some() {
-            self.open_capture_menu = None;
+    pub fn toggle_menu(&mut self, kind: SessionMenuKind, cx: &mut Context<Self>) {
+        if kind == SessionMenuKind::Record && self.recorder.is_some() {
+            self.open_menu = None;
             self.stop_recording_if_active(cx);
             return;
         }
-        if self.open_capture_menu == Some(kind) {
-            self.open_capture_menu = None;
+        if self.open_menu == Some(kind) {
+            self.open_menu = None;
         } else {
-            self.open_capture_menu = Some(kind);
+            self.open_menu = Some(kind);
         }
         cx.notify();
     }
 
-    pub fn close_capture_menu(&mut self, cx: &mut Context<Self>) {
-        if self.open_capture_menu.take().is_some() {
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open_menu.take().is_some() {
             cx.notify();
         }
     }
 
     pub fn begin_region_selection(&mut self, action: CaptureActionKind, cx: &mut Context<Self>) {
-        self.open_capture_menu = None;
+        self.open_menu = None;
         if self.last_frame_bgra.is_none() || self.frame_size.0 == 0 || self.frame_size.1 == 0 {
             self.show_capture_notice("Aguardando imagem da sessão...", true, cx);
             return;
@@ -302,7 +308,7 @@ impl RdpSession {
         region: Option<CaptureRegion>,
         cx: &mut Context<Self>,
     ) {
-        self.open_capture_menu = None;
+        self.open_menu = None;
         self.region_selection = None;
         let Some(frame_bgra) = self.last_frame_bgra.clone() else {
             self.show_capture_notice("Aguardando imagem da sessão...", true, cx);
@@ -356,7 +362,7 @@ impl RdpSession {
         region: Option<CaptureRegion>,
         cx: &mut Context<Self>,
     ) {
-        self.open_capture_menu = None;
+        self.open_menu = None;
         self.region_selection = None;
         if self.recorder.is_some() {
             self.stop_recording_if_active(cx);
@@ -420,10 +426,59 @@ impl RdpSession {
         .detach();
     }
 
-    pub fn toggle_smart_sizing(&mut self, cx: &mut Context<Self>) {
-        self.smart_sizing = !self.smart_sizing;
+    /// Retorna `true` quando a renderização deve usar `ObjectFit::Contain` (sem barras de rolagem).
+    /// No modo tela cheia, mantém sempre o ajuste proporcional/automático sem scrollbars.
+    fn uses_fit_rendering(&self) -> bool {
+        self.is_fullscreen || self.scaling_mode != ScalingMode::RealScale
+    }
+
+    pub fn set_scaling_mode(&mut self, mode: ScalingMode, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.scaling_mode = mode;
         self.scroll_handle.set_offset(Point::default());
+        if mode == ScalingMode::AutoResize && self.status == SessionStatus::Connected {
+            self.last_requested_size = (self.frame_size.0 as u16, self.frame_size.1 as u16);
+            let bounds = self.canvas_bounds.get();
+            let bw = f32::from(bounds.size.width).round().max(0.0) as u16;
+            let bh = f32::from(bounds.size.height).round().max(0.0) as u16;
+            self.schedule_remote_resize(bw, bh, cx);
+        }
         cx.notify();
+    }
+
+    fn schedule_remote_resize(&mut self, raw_w: u16, raw_h: u16, cx: &mut Context<Self>) {
+        if self.scaling_mode != ScalingMode::AutoResize
+            || !matches!(self.status, SessionStatus::Connected)
+        {
+            return;
+        }
+        if raw_w < 320 || raw_h < 200 {
+            return;
+        }
+        let target = (clamp_even_dimension(raw_w), clamp_even_dimension(raw_h));
+        if target == self.last_requested_size {
+            return;
+        }
+        self.resize_gen = self.resize_gen.wrapping_add(1);
+        let resize_token = self.resize_gen;
+        let pending = target;
+
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |session, _| {
+                if session.resize_gen == resize_token
+                    && session.scaling_mode == ScalingMode::AutoResize
+                    && matches!(session.status, SessionStatus::Connected)
+                    && let Some(handle) = &session.handle
+                {
+                    session.last_requested_size = pending;
+                    handle.send_resize(pending.0, pending.1, 100);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn update_connection_metadata(&mut self, conn: RdpConnection, cx: &mut Context<Self>) {
@@ -448,7 +503,7 @@ impl RdpSession {
             && !self.pill_hovered
             && self.pill_drag_start.is_none()
             && self.region_selection.is_none()
-            && self.open_capture_menu.is_none()
+            && self.open_menu.is_none()
     }
 
     fn sync_remote_cursor_to_hwnd(&self, with_update: bool) {
@@ -489,6 +544,13 @@ impl RdpSession {
                     if matches!(self.status, SessionStatus::Connecting) {
                         self.status = SessionStatus::Connected;
                         self.sync_remote_cursor_to_hwnd(true);
+                        if self.scaling_mode == ScalingMode::AutoResize {
+                            self.last_requested_size = (width as u16, height as u16);
+                            let bounds = self.canvas_bounds.get();
+                            let bw = f32::from(bounds.size.width).round().max(0.0) as u16;
+                            let bh = f32::from(bounds.size.height).round().max(0.0) as u16;
+                            self.schedule_remote_resize(bw, bh, cx);
+                        }
                     }
                     cx.notify();
                 }
@@ -566,7 +628,7 @@ impl RdpSession {
             return Some((scale, off_x, off_y, bw, bh));
         }
 
-        if self.smart_sizing {
+        if self.uses_fit_rendering() {
             let scale = (bw / fw).min(bh / fh);
             if scale <= 0.0 {
                 return None;
@@ -688,7 +750,7 @@ impl RdpSession {
             }
             return;
         }
-        if self.open_capture_menu.is_some() {
+        if self.open_menu.is_some() {
             return;
         }
         let Some(handle) = &self.handle else { return };
@@ -704,7 +766,7 @@ impl RdpSession {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        if self.open_capture_menu.take().is_some() {
+        if self.open_menu.take().is_some() {
             cx.notify();
             return;
         }
@@ -785,7 +847,7 @@ impl RdpSession {
     }
 
     fn handle_scroll_wheel(&self, event: &ScrollEvent) {
-        if self.region_selection.is_some() || self.open_capture_menu.is_some() {
+        if self.region_selection.is_some() || self.open_menu.is_some() {
             return;
         }
         let Some(handle) = &self.handle else { return };
@@ -843,8 +905,8 @@ impl RdpSession {
                 cx.stop_propagation();
                 return;
             }
-            if self.open_capture_menu.is_some() {
-                self.close_capture_menu(cx);
+            if self.open_menu.is_some() {
+                self.close_menu(cx);
                 cx.stop_propagation();
                 return;
             }
@@ -913,7 +975,7 @@ impl RdpSession {
         let conn_id = self.conn.id.clone();
         let (dot_color, status_label) = status_badge_info(&self.status, self.frame_size);
         let is_disconnected = matches!(self.status, SessionStatus::Disconnected(_));
-        let smart_sizing = self.smart_sizing;
+        let scaling_mode = self.scaling_mode;
         let is_recording = self.is_recording();
 
         div()
@@ -964,16 +1026,16 @@ impl RdpSession {
                         SharedString::from(format!("screenshot-{conn_id}")),
                         IconName::Camera,
                         "Capturar tela (PNG + área de transferência)",
-                        if self.open_capture_menu == Some(CaptureMenuKind::Screenshot) {
+                        if self.open_menu == Some(SessionMenuKind::Screenshot) {
                             ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
-                        self.open_capture_menu == Some(CaptureMenuKind::Screenshot),
+                        self.open_menu == Some(SessionMenuKind::Screenshot),
                         "Tela inteira",
                         "Selecionar área...",
                         cx.listener(|this, _, _, cx| {
-                            this.toggle_capture_menu(CaptureMenuKind::Screenshot, cx);
+                            this.toggle_menu(SessionMenuKind::Screenshot, cx);
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.take_screenshot_with_region(None, cx);
@@ -996,16 +1058,16 @@ impl RdpSession {
                         },
                         if is_recording {
                             ToolbarButtonTone::Recording
-                        } else if self.open_capture_menu == Some(CaptureMenuKind::Record) {
+                        } else if self.open_menu == Some(SessionMenuKind::Record) {
                             ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
-                        !is_recording && self.open_capture_menu == Some(CaptureMenuKind::Record),
+                        !is_recording && self.open_menu == Some(SessionMenuKind::Record),
                         "Gravar tela inteira",
                         "Gravar área selecionada...",
                         cx.listener(|this, _, _, cx| {
-                            this.toggle_capture_menu(CaptureMenuKind::Record, cx);
+                            this.toggle_menu(SessionMenuKind::Record, cx);
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.start_recording_with_region(None, cx);
@@ -1014,21 +1076,21 @@ impl RdpSession {
                             this.begin_region_selection(CaptureActionKind::Record, cx);
                         }),
                     ))
-                    .child(toolbar_icon_button(
-                        SharedString::from(format!("smart-sizing-{conn_id}")),
-                        IconName::Monitor,
-                        if smart_sizing {
-                            "Escala: Ajustado à janela"
-                        } else {
-                            "Escala: 1:1 (automático)"
-                        },
-                        if smart_sizing {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
+                    .child(scaling_menu_button(
+                        SharedString::from(format!("scaling-{conn_id}")),
+                        scaling_mode,
+                        self.open_menu == Some(SessionMenuKind::Scaling),
                         cx.listener(|this, _, _, cx| {
-                            this.toggle_smart_sizing(cx);
+                            this.toggle_menu(SessionMenuKind::Scaling, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.set_scaling_mode(ScalingMode::RealScale, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.set_scaling_mode(ScalingMode::FitWindow, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.set_scaling_mode(ScalingMode::AutoResize, cx);
                         }),
                     ))
                     .when(is_disconnected, |el| {
@@ -1231,16 +1293,16 @@ impl RdpSession {
                         SharedString::from(format!("fs-screenshot-{conn_id}")),
                         IconName::Camera,
                         "Capturar tela (PNG + área de transferência)",
-                        if self.open_capture_menu == Some(CaptureMenuKind::Screenshot) {
+                        if self.open_menu == Some(SessionMenuKind::Screenshot) {
                             ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
-                        self.open_capture_menu == Some(CaptureMenuKind::Screenshot),
+                        self.open_menu == Some(SessionMenuKind::Screenshot),
                         "Tela inteira",
                         "Selecionar área...",
                         cx.listener(|this, _, _, cx| {
-                            this.toggle_capture_menu(CaptureMenuKind::Screenshot, cx);
+                            this.toggle_menu(SessionMenuKind::Screenshot, cx);
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.take_screenshot_with_region(None, cx);
@@ -1263,16 +1325,16 @@ impl RdpSession {
                         },
                         if is_recording {
                             ToolbarButtonTone::Recording
-                        } else if self.open_capture_menu == Some(CaptureMenuKind::Record) {
+                        } else if self.open_menu == Some(SessionMenuKind::Record) {
                             ToolbarButtonTone::Active
                         } else {
                             ToolbarButtonTone::Normal
                         },
-                        !is_recording && self.open_capture_menu == Some(CaptureMenuKind::Record),
+                        !is_recording && self.open_menu == Some(SessionMenuKind::Record),
                         "Gravar tela inteira",
                         "Gravar área selecionada...",
                         cx.listener(|this, _, _, cx| {
-                            this.toggle_capture_menu(CaptureMenuKind::Record, cx);
+                            this.toggle_menu(SessionMenuKind::Record, cx);
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.start_recording_with_region(None, cx);
@@ -1354,7 +1416,7 @@ impl RdpSession {
         if self.focus_handle.is_focused(window)
             && window.is_window_active()
             && self.region_selection.is_none()
-            && self.open_capture_menu.is_none()
+            && self.open_menu.is_none()
             && !matches!(self.status, SessionStatus::Disconnected(_))
             && let Some(handle) = &self.handle
             && let Some(hwnd) = new_hwnd
@@ -1372,7 +1434,8 @@ impl RdpSession {
         let bounds_cell = self.canvas_bounds.clone();
         let painted_cell = self.painted_image_bounds.clone();
         let entity_handle = cx.entity().downgrade();
-        let smart_sizing = self.smart_sizing;
+        let scaling_mode = self.scaling_mode;
+        let uses_fit = self.uses_fit_rendering();
         let has_frame = self.current_frame.is_some();
         if has_frame {
             self.frame_painted = true;
@@ -1393,18 +1456,27 @@ impl RdpSession {
         let cur_bounds = self.canvas_bounds.get();
         let bw = f32::from(cur_bounds.size.width).max(0.0);
         let bh = f32::from(cur_bounds.size.height).max(0.0);
-        let has_overflow = !smart_sizing && has_frame && (fw > bw + 1.0 || fh > bh + 1.0);
+        let has_overflow = !uses_fit && has_frame && (fw > bw + 1.0 || fh > bh + 1.0);
 
         let canvas_tracker = canvas(
             move |bounds, window, cx| {
                 let prev = bounds_cell.replace(bounds);
-                if !smart_sizing {
-                    let dw = (f32::from(bounds.size.width) - f32::from(prev.size.width)).abs();
-                    let dh = (f32::from(bounds.size.height) - f32::from(prev.size.height)).abs();
-                    if dw > 0.5 || dh > 0.5 {
+                let dw = (f32::from(bounds.size.width) - f32::from(prev.size.width)).abs();
+                let dh = (f32::from(bounds.size.height) - f32::from(prev.size.height)).abs();
+                if dw > 0.5 || dh > 0.5 {
+                    if !uses_fit {
                         let entity = entity_handle.clone();
                         window.defer(cx, move |_, cx| {
                             let _ = entity.update(cx, |_, cx| cx.notify());
+                        });
+                    } else if scaling_mode == ScalingMode::AutoResize {
+                        let raw_w = f32::from(bounds.size.width).round().max(0.0) as u16;
+                        let raw_h = f32::from(bounds.size.height).round().max(0.0) as u16;
+                        let entity = entity_handle.clone();
+                        window.defer(cx, move |_, cx| {
+                            let _ = entity.update(cx, |session, cx| {
+                                session.schedule_remote_resize(raw_w, raw_h, cx);
+                            });
                         });
                     }
                 }
@@ -1438,10 +1510,10 @@ impl RdpSession {
                             .id(SharedString::from(format!("rdp-viewport-{conn_id}")))
                             .absolute()
                             .inset_0()
-                            .when(!smart_sizing, |s| {
+                            .when(!uses_fit, |s| {
                                 s.overflow_scroll().track_scroll(&self.scroll_handle)
                             })
-                            .when(smart_sizing, |s| s.overflow_hidden())
+                            .when(uses_fit, |s| s.overflow_hidden())
                             .when(self.region_selection.is_some(), |s| s.cursor_crosshair())
                             .track_focus(&self.focus_handle)
                             .on_hover(cx.listener(|this, hovered: &bool, window, _| {
@@ -1498,7 +1570,7 @@ impl RdpSession {
                                 this.handle_key_up(event, cx);
                             }))
                             .when_some(current_frame, |el, frame| {
-                                if smart_sizing {
+                                if uses_fit {
                                     let image_tracker = canvas(
                                         move |bounds, _, _| {
                                             let painted = ObjectFit::Contain.get_bounds(
@@ -2146,6 +2218,147 @@ pub fn capture_menu_button(
         .into_any_element()
 }
 
+/// Botão de ícone da barra de sessão com dropdown dos 3 modos de escalonamento
+/// (`Escala real`, `Ajustar à Janela`, `Ajuste Automático`) e tooltips explicativos ao passar o mouse.
+#[allow(clippy::too_many_arguments)]
+pub fn scaling_menu_button(
+    id: SharedString,
+    current: ScalingMode,
+    menu_open: bool,
+    on_toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    on_real_scale: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    on_fit_window: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    on_auto_resize: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let menu_id = SharedString::from(format!("{id}-menu"));
+    let real_id = SharedString::from(format!("{id}-real"));
+    let fit_id = SharedString::from(format!("{id}-fit"));
+    let auto_id = SharedString::from(format!("{id}-auto"));
+    let tone = if menu_open || current != ScalingMode::RealScale {
+        ToolbarButtonTone::Active
+    } else {
+        ToolbarButtonTone::Normal
+    };
+    let button_tooltip = SharedString::from(format!("Escala: {}", current.label()));
+
+    fn scaling_item(
+        item_id: SharedString,
+        icon: IconName,
+        mode: ScalingMode,
+        selected: bool,
+        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(item_id)
+            .px(px(10.))
+            .py(px(7.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .text_xs()
+            .text_color(rgb(if selected {
+                theme::TEXT_WHITE
+            } else {
+                theme::TEXT_SLATE_200
+            }))
+            .when(selected, |s| s.bg(theme::color_alpha(theme::BLUE_600, 0.18)))
+            .hover(|s| {
+                s.bg(rgb(theme::BG_SLATE_800))
+                    .text_color(rgb(theme::TEXT_WHITE))
+            })
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(mode.description()).build(window, cx))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(on_click)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Icon::new(icon)
+                            .size(px(13.))
+                            .text_color(rgb(if selected {
+                                theme::BLUE_400
+                            } else {
+                                theme::TEXT_SLATE_400
+                            })),
+                    )
+                    .child(mode.label()),
+            )
+            .when(selected, |el| {
+                el.child(
+                    Icon::new(IconName::Check)
+                        .size(px(12.))
+                        .text_color(rgb(theme::BLUE_400)),
+                )
+            })
+            .into_any_element()
+    }
+
+    div()
+        .relative()
+        .child(toolbar_icon_button(
+            id,
+            IconName::Monitor,
+            button_tooltip,
+            tone,
+            on_toggle,
+        ))
+        .when(menu_open, move |el| {
+            el.child(
+                deferred(
+                    div()
+                        .id(menu_id)
+                        .absolute()
+                        .right(px(0.))
+                        .top(px(28.))
+                        .w(px(208.))
+                        .py(px(4.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme::BG_SLATE_900))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SLATE_700))
+                        .shadow_lg()
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(scaling_item(
+                            real_id,
+                            IconName::Square,
+                            ScalingMode::RealScale,
+                            current == ScalingMode::RealScale,
+                            on_real_scale,
+                        ))
+                        .child(scaling_item(
+                            fit_id,
+                            IconName::Maximize,
+                            ScalingMode::FitWindow,
+                            current == ScalingMode::FitWindow,
+                            on_fit_window,
+                        ))
+                        .child(scaling_item(
+                            auto_id,
+                            IconName::Monitor,
+                            ScalingMode::AutoResize,
+                            current == ScalingMode::AutoResize,
+                            on_auto_resize,
+                        )),
+                )
+                .with_priority(10),
+            )
+        })
+        .into_any_element()
+}
+
 fn render_overlay_card(
     icon: IconName,
     icon_color: u32,
@@ -2242,7 +2455,7 @@ mod tests {
 
     fn make_session(
         cx: &mut gpui_kit::App,
-        smart_sizing: bool,
+        scaling_mode: ScalingMode,
         is_detached: bool,
         fw: u32,
         fh: u32,
@@ -2251,7 +2464,8 @@ mod tests {
         conn.id = "test-id".into();
         conn.name = "test".into();
         conn.host = "127.0.0.1".into();
-        conn.display.smart_sizing = smart_sizing;
+        conn.display.scaling_mode = Some(scaling_mode);
+        conn.display.smart_sizing = scaling_mode != ScalingMode::RealScale;
         let (tx, _rx) = async_channel::bounded(8);
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(StorageService::with_dir(dir.keep()));
@@ -2277,7 +2491,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn scaled_mode_constrains_img_to_viewport_and_maps_clicks_accurately(cx: &mut TestAppContext) {
-        let session = cx.update(|cx| make_session(cx, true, false, 1920, 1080));
+        let session = cx.update(|cx| make_session(cx, ScalingMode::FitWindow, false, 1920, 1080));
         let (_view, cx) = cx.add_window_view(|_, _| TestHost {
             session: session.clone(),
             top_bar_height: 70.0, // app titlebar + tab bar; docked toolbar adds 36px -> y=106
@@ -2313,7 +2527,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn one_to_one_mode_tracks_scroll_and_detached_window_offset(cx: &mut TestAppContext) {
-        let session = cx.update(|cx| make_session(cx, false, true, 1920, 1080));
+        let session = cx.update(|cx| make_session(cx, ScalingMode::RealScale, true, 1920, 1080));
         let (_view, cx) = cx.add_window_view(|_, _| TestHost {
             session: session.clone(),
             top_bar_height: 34.0, // detached window titlebar
@@ -2345,9 +2559,9 @@ mod tests {
             assert_eq!(s.map_to_remote(point(px(100.0), px(34.0))), Some((100, 20)));
         });
 
-        // Toggle back to scaled and verify immediate alignment
+        // Switch to FitWindow and verify immediate alignment
         cx.update(|_, cx| {
-            session.update(cx, |s, cx| s.toggle_smart_sizing(cx));
+            session.update(cx, |s, cx| s.set_scaling_mode(ScalingMode::FitWindow, cx));
         });
         draw_frame(cx);
 
@@ -2359,5 +2573,71 @@ mod tests {
             assert_eq!(img_bounds, cb);
             assert_eq!(s.map_to_remote(painted.origin), Some((0, 0)));
         });
+    }
+
+    #[gpui_kit::test]
+    fn auto_resize_mode_keeps_clicks_aligned_before_and_after_remote_resize(
+        cx: &mut TestAppContext,
+    ) {
+        let session = cx.update(|cx| make_session(cx, ScalingMode::AutoResize, false, 1920, 1080));
+        let (_view, cx) = cx.add_window_view(|_, _| TestHost {
+            session: session.clone(),
+            top_bar_height: 70.0, // viewport will be 1920x974 starting at y=106
+        });
+
+        // Before server responds with resized frame: fallback Contain keeps clicks aligned
+        draw_frame(cx);
+        let img_before = cx.debug_bounds("rdp-img").expect("rdp-img before resize");
+        cx.update(|_, cx| {
+            let s = session.read(cx);
+            let cb = s.canvas_bounds.get();
+            let painted = s.painted_image_bounds.get();
+            assert_eq!(img_before, cb);
+            assert_eq!(s.map_to_remote(painted.origin), Some((0, 0)));
+            let center = s.map_to_remote(painted.center()).unwrap();
+            assert!((center.0 as i32 - 960).abs() <= 1);
+            assert!((center.1 as i32 - 540).abs() <= 1);
+        });
+
+        // Simulate server sending the dynamically resized 1920x974 desktop frame
+        cx.update(|_, cx| {
+            session.update(cx, |s, cx| {
+                let rgba = RgbaImage::new(1920, 974);
+                s.current_frame = Some(Arc::new(RenderImage::new(smallvec::smallvec![
+                    ImageFrame::new(rgba)
+                ])));
+                s.frame_size = (1920, 974);
+                cx.notify();
+            });
+        });
+        draw_frame(cx);
+
+        let img_after = cx.debug_bounds("rdp-img").expect("rdp-img after resize");
+        cx.update(|_, cx| {
+            let s = session.read(cx);
+            let cb = s.canvas_bounds.get();
+            let painted = s.painted_image_bounds.get();
+            assert_eq!(img_after, cb);
+            assert_eq!(painted, cb);
+            assert_eq!(s.map_to_remote(point(px(0.0), px(106.0))), Some((0, 0)));
+            assert_eq!(s.map_to_remote(point(px(500.0), px(406.0))), Some((500, 300)));
+            assert_eq!(s.map_to_remote(point(px(1920.0), px(1080.0))), Some((1919, 973)));
+        });
+    }
+
+    #[test]
+    fn scaling_mode_legacy_fallback_and_roundtrip() {
+        use crate::models::RdpDisplayConfig;
+        let legacy_true: RdpDisplayConfig =
+            serde_json::from_str(r#"{"smartSizing":true}"#).unwrap();
+        assert_eq!(legacy_true.effective_scaling_mode(), ScalingMode::FitWindow);
+
+        let legacy_false: RdpDisplayConfig =
+            serde_json::from_str(r#"{"smartSizing":false}"#).unwrap();
+        assert_eq!(legacy_false.effective_scaling_mode(), ScalingMode::RealScale);
+
+        let explicit_auto: RdpDisplayConfig =
+            serde_json::from_str(r#"{"smartSizing":true,"scalingMode":"auto_resize"}"#).unwrap();
+        assert_eq!(explicit_auto.effective_scaling_mode(), ScalingMode::AutoResize);
     }
 }

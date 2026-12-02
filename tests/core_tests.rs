@@ -43,6 +43,7 @@ fn sample_connection(id: &str, name: &str, host: &str) -> RdpConnection {
             width: None,
             height: None,
             smart_sizing: true,
+            scaling_mode: None,
             use_multimon: true,
             color_depth: Some(32),
         },

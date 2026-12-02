@@ -21,6 +21,48 @@ pub enum AutoConnectMode {
     Detached,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScalingMode {
+    /// 1:1 (pixels reais) com barras de rolagem quando o desktop remoto for maior que a janela.
+    RealScale,
+    /// Escala visualmente a imagem no cliente para caber na janela atual sem alterar a resolução remota.
+    #[default]
+    FitWindow,
+    /// Envia largura e altura da janela atual ao servidor RDP para redimensionar o desktop remoto dinamicamente.
+    AutoResize,
+}
+
+impl ScalingMode {
+    pub const ALL: [ScalingMode; 3] = [
+        ScalingMode::RealScale,
+        ScalingMode::FitWindow,
+        ScalingMode::AutoResize,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ScalingMode::RealScale => "Escala real",
+            ScalingMode::FitWindow => "Ajustar à Janela",
+            ScalingMode::AutoResize => "Ajuste Automático",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            ScalingMode::RealScale => {
+                "Exibe o desktop remoto em 1:1 (pixels reais), com barras de rolagem quando for maior que a janela."
+            }
+            ScalingMode::FitWindow => {
+                "Redimensiona visualmente a imagem para caber na janela atual, mantendo a resolução remota."
+            }
+            ScalingMode::AutoResize => {
+                "Envia a largura e altura da janela atual ao servidor RDP para redimensionar o desktop remoto dinamicamente."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RdpDisplayConfig {
@@ -32,10 +74,24 @@ pub struct RdpDisplayConfig {
     pub height: Option<u32>,
     #[serde(default = "default_true")]
     pub smart_sizing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaling_mode: Option<ScalingMode>,
     #[serde(default)]
     pub use_multimon: bool,
     #[serde(default = "default_color_depth")]
     pub color_depth: Option<u8>,
+}
+
+impl RdpDisplayConfig {
+    pub fn effective_scaling_mode(&self) -> ScalingMode {
+        if let Some(mode) = self.scaling_mode {
+            mode
+        } else if self.smart_sizing {
+            ScalingMode::FitWindow
+        } else {
+            ScalingMode::RealScale
+        }
+    }
 }
 
 impl Default for RdpDisplayConfig {
@@ -45,6 +101,7 @@ impl Default for RdpDisplayConfig {
             width: None,
             height: None,
             smart_sizing: true,
+            scaling_mode: Some(ScalingMode::FitWindow),
             use_multimon: false,
             color_depth: Some(32),
         }

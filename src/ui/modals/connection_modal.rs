@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::models::{
     AutoConnectMode, DEFAULT_RDP_PORT, PingResult, RdpConnection, RdpDisplayConfig, RdpExperience,
-    RdpGateway, RdpLocalResources, ScreenMode,
+    RdpGateway, RdpLocalResources, ScalingMode, ScreenMode,
 };
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
@@ -64,7 +64,7 @@ pub struct ConnectionModalState {
     // Display
     pub screen_mode: ScreenMode,
     pub custom_resolution: String,
-    pub smart_sizing: bool,
+    pub scaling_mode: ScalingMode,
     pub use_multimon: bool,
     pub color_depth: u8,
 
@@ -231,7 +231,9 @@ impl ConnectionModalState {
                 .map(|c| c.display.screen_mode)
                 .unwrap_or(ScreenMode::Fullscreen),
             custom_resolution: custom_res,
-            smart_sizing: initial.map(|c| c.display.smart_sizing).unwrap_or(true),
+            scaling_mode: initial
+                .map(|c| c.display.effective_scaling_mode())
+                .unwrap_or_default(),
             use_multimon: initial.map(|c| c.display.use_multimon).unwrap_or(false),
             color_depth: initial
                 .and_then(|c| c.display.color_depth)
@@ -383,7 +385,8 @@ impl ConnectionModalState {
                 screen_mode: self.screen_mode,
                 width,
                 height,
-                smart_sizing: self.smart_sizing,
+                smart_sizing: self.scaling_mode != ScalingMode::RealScale,
+                scaling_mode: Some(self.scaling_mode),
                 use_multimon: self.use_multimon,
                 color_depth: Some(self.color_depth),
             },
@@ -1141,20 +1144,59 @@ fn render_display_tab(
             div()
                 .flex()
                 .flex_col()
+                .gap(px(8.))
+                .child(field_label("Escalonamento (Modo Janela / Aba)"))
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(3)
+                        .gap(px(10.))
+                        .child(scaling_mode_card(
+                            "disp-scale-real",
+                            IconName::Square,
+                            ScalingMode::RealScale,
+                            theme::TEXT_SLATE_300,
+                            state.scaling_mode == ScalingMode::RealScale,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(m) = &mut this.connection_modal {
+                                    m.scaling_mode = ScalingMode::RealScale;
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(scaling_mode_card(
+                            "disp-scale-fit",
+                            IconName::Maximize,
+                            ScalingMode::FitWindow,
+                            theme::BLUE_400,
+                            state.scaling_mode == ScalingMode::FitWindow,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(m) = &mut this.connection_modal {
+                                    m.scaling_mode = ScalingMode::FitWindow;
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(scaling_mode_card(
+                            "disp-scale-auto",
+                            IconName::Monitor,
+                            ScalingMode::AutoResize,
+                            theme::CYAN_400,
+                            state.scaling_mode == ScalingMode::AutoResize,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(m) = &mut this.connection_modal {
+                                    m.scaling_mode = ScalingMode::AutoResize;
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
                 .gap(px(10.))
-                .child(toggle_card(
-                    "disp-smart-sizing",
-                    state.smart_sizing,
-                    false,
-                    "Smart Sizing",
-                    "Redimensiona dinamicamente a área remota ao mudar o tamanho da janela",
-                    cx.listener(|this, checked, _, cx| {
-                        if let Some(m) = &mut this.connection_modal {
-                            m.smart_sizing = *checked;
-                            cx.notify();
-                        }
-                    }),
-                ))
                 .child(toggle_card(
                     "disp-multimon",
                     state.use_multimon,
@@ -1502,6 +1544,58 @@ fn render_experience_tab(
                             ),
                     )
                 }),
+        )
+        .into_any_element()
+}
+
+fn scaling_mode_card(
+    id: &'static str,
+    icon: IconName,
+    mode: ScalingMode,
+    icon_color: u32,
+    active: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .p(px(12.))
+        .rounded(px(12.))
+        .border_1()
+        .cursor_pointer()
+        .when(active, |s| {
+            s.bg(theme::color_alpha(theme::BLUE_600, 0.12))
+                .border_color(rgb(theme::BLUE_500))
+                .text_color(rgb(theme::TEXT_WHITE))
+        })
+        .when(!active, |s| {
+            s.bg(rgb(theme::BG_SLATE_900))
+                .border_color(rgb(theme::BORDER_SLATE_800))
+                .text_color(rgb(theme::TEXT_SLATE_400))
+                .hover(|h| h.border_color(rgb(theme::BORDER_SLATE_700)))
+        })
+        .on_click(on_click)
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .child(Icon::new(icon).size(px(15.)).text_color(rgb(icon_color)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .child(mode.label()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(theme::TEXT_SLATE_400))
+                .child(mode.description()),
         )
         .into_any_element()
 }
