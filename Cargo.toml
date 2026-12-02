@@ -56,6 +56,7 @@ thiserror = "2"
 raw-window-handle = "0.6"
 async-channel = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
 gpui-kit = { version = "0.11.0", default-features = false, features = ["component", "assets", "test-support"] }

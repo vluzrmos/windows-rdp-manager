@@ -705,3 +705,15 @@ fn settings_update_defaults_and_backwards_compat() {
     assert!(!parsed_disabled.auto_update_enabled);
     assert!(!parsed_disabled.auto_update_in_background);
 }
+
+#[test]
+#[ignore = "Requer acesso à internet (API pública do GitHub)"]
+fn live_github_update_check() {
+    use windows_rdp_manager::services::updater::check_latest_release;
+
+    let res = check_latest_release("1.0.0").expect("consulta à API do GitHub deve funcionar");
+    let rel = res.expect("deve encontrar um release mais novo que 1.0.0");
+    println!("Found release: {} ({})", rel.tag_name, rel.asset_name);
+    assert!(!rel.version.is_empty());
+    assert!(rel.download_url.starts_with("https://github.com/vluzrmos/windows-rdp-manager/releases/download/"));
+}

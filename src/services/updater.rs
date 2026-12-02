@@ -170,6 +170,7 @@ pub fn select_release_asset(
 }
 
 fn build_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let ua = format!("windows-rdp-manager/{}", build_info::APP_VERSION);
     reqwest::Client::builder()
         .user_agent(ua)

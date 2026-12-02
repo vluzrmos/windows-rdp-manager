@@ -10816,6 +10816,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "rfd",
+ "rustls",
  "scrypt",
  "serde",
  "serde_json",
