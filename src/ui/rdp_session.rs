@@ -2196,7 +2196,7 @@ pub fn toolbar_icon_button(
         .into_any_element()
 }
 
-/// Botão de ícone da barra de sessão com mini-menu flutuante ("Tela inteira" / "Selecionar área...").
+/// Botão de ícone da barra de sessão com mini-menu flutuante ("Selecionar área..." / "Tela inteira").
 #[allow(clippy::too_many_arguments)]
 pub fn capture_menu_button(
     id: SharedString,
@@ -2211,8 +2211,8 @@ pub fn capture_menu_button(
     on_area: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let menu_id = SharedString::from(format!("{id}-menu"));
-    let full_id = SharedString::from(format!("{id}-full"));
     let area_id = SharedString::from(format!("{id}-area"));
+    let full_id = SharedString::from(format!("{id}-full"));
 
     div()
         .relative()
@@ -2240,33 +2240,6 @@ pub fn capture_menu_button(
                         })
                         .child(
                             div()
-                                .id(full_id)
-                                .px(px(10.))
-                                .py(px(7.))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_xs()
-                                .text_color(rgb(theme::TEXT_SLATE_200))
-                                .hover(|s| {
-                                    s.bg(rgb(theme::BG_SLATE_800))
-                                        .text_color(rgb(theme::TEXT_WHITE))
-                                })
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(on_full)
-                                .child(
-                                    Icon::new(IconName::Maximize)
-                                        .size(px(13.))
-                                        .text_color(rgb(theme::TEXT_SLATE_400)),
-                                )
-                                .child(full_label),
-                        )
-                        .child(
-                            div()
                                 .id(area_id)
                                 .px(px(10.))
                                 .py(px(7.))
@@ -2291,6 +2264,33 @@ pub fn capture_menu_button(
                                         .text_color(rgb(theme::BLUE_400)),
                                 )
                                 .child(area_label),
+                        )
+                        .child(
+                            div()
+                                .id(full_id)
+                                .px(px(10.))
+                                .py(px(7.))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_SLATE_200))
+                                .hover(|s| {
+                                    s.bg(rgb(theme::BG_SLATE_800))
+                                        .text_color(rgb(theme::TEXT_WHITE))
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(on_full)
+                                .child(
+                                    Icon::new(IconName::Maximize)
+                                        .size(px(13.))
+                                        .text_color(rgb(theme::TEXT_SLATE_400)),
+                                )
+                                .child(full_label),
                         ),
                 )
                 .with_priority(10),
