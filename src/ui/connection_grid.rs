@@ -491,46 +491,118 @@ fn render_card(
                         ),
                 )
                 // Feature Badges
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(4.))
-                        .mb(px(14.))
-                        .when(is_inactive, |el| el.opacity(0.65))
-                        .when(conn.display.use_multimon, |el| {
-                            el.child(feature_badge(
-                                IconName::Monitor,
-                                "Multi-mon",
-                                theme::BLUE_400,
-                                theme::BG_SLATE_800,
-                                theme::TEXT_SLATE_300,
-                                None,
-                            ))
-                        })
-                        .when(conn.resources.redirect_drives, |el| {
-                            el.child(feature_badge(
-                                IconName::HardDrive,
-                                "Drives",
-                                theme::CYAN_400,
-                                theme::BG_SLATE_800,
-                                theme::TEXT_SLATE_300,
-                                None,
-                            ))
-                        })
-                        .when(conn.experience.admin_console, |el| {
-                            el.child(feature_badge(
-                                IconName::Shield,
-                                "Admin",
-                                theme::AMBER_400,
-                                theme::AMBER_950,
-                                theme::AMBER_300,
-                                Some(theme::AMBER_800),
-                            ))
-                        }),
-                ),
+                .when(
+                    conn.display.use_multimon
+                        || conn.resources.redirect_drives
+                        || conn.experience.admin_console,
+                    |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(4.))
+                                .mb(px(if conn.tags.is_empty() { 14. } else { 8. }))
+                                .when(is_inactive, |el| el.opacity(0.65))
+                                .when(conn.display.use_multimon, |el| {
+                                    el.child(feature_badge(
+                                        IconName::Monitor,
+                                        "Multi-mon",
+                                        theme::BLUE_400,
+                                        theme::BG_SLATE_800,
+                                        theme::TEXT_SLATE_300,
+                                        None,
+                                    ))
+                                })
+                                .when(conn.resources.redirect_drives, |el| {
+                                    el.child(feature_badge(
+                                        IconName::HardDrive,
+                                        "Drives",
+                                        theme::CYAN_400,
+                                        theme::BG_SLATE_800,
+                                        theme::TEXT_SLATE_300,
+                                        None,
+                                    ))
+                                })
+                                .when(conn.experience.admin_console, |el| {
+                                    el.child(feature_badge(
+                                        IconName::Shield,
+                                        "Admin",
+                                        theme::AMBER_400,
+                                        theme::AMBER_950,
+                                        theme::AMBER_300,
+                                        Some(theme::AMBER_800),
+                                    ))
+                                }),
+                        )
+                    },
+                )
+                // Tags
+                .when(!conn.tags.is_empty(), |el| {
+                    let selected_tag = app.selected_tag.clone();
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .mb(px(12.))
+                            .when(is_inactive, |d| d.opacity(0.75))
+                            .children(conn.tags.iter().enumerate().map(|(tag_idx, tag)| {
+                                let is_selected = selected_tag.as_deref() == Some(tag.as_str());
+                                let tag_click = tag.clone();
+                                div()
+                                    .id(("card-tag", idx * 1000 + tag_idx))
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(9999.))
+                                    .border_1()
+                                    .text_size(px(10.))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .when(is_selected, |s| {
+                                        s.bg(rgb(theme::BLUE_600))
+                                            .border_color(rgb(theme::BLUE_500))
+                                            .text_color(rgb(theme::TEXT_WHITE))
+                                    })
+                                    .when(!is_selected && is_inactive, |s| {
+                                        s.bg(theme::color_alpha(theme::INACTIVE_PILL_BG, 0.75))
+                                            .border_color(theme::color_alpha(
+                                                theme::INACTIVE_PILL_BORDER,
+                                                0.55,
+                                            ))
+                                            .text_color(rgb(theme::INACTIVE_TEXT))
+                                            .hover(|h| h.text_color(rgb(theme::TEXT_SLATE_200)))
+                                    })
+                                    .when(!is_selected && !is_inactive, |s| {
+                                        s.bg(theme::color_alpha(theme::BLUE_950, 0.7))
+                                            .border_color(theme::color_alpha(theme::BLUE_900, 0.75))
+                                            .text_color(rgb(theme::BLUE_300))
+                                            .hover(|h| {
+                                                h.bg(theme::color_alpha(theme::BLUE_900, 0.9))
+                                                    .text_color(rgb(theme::TEXT_WHITE))
+                                            })
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if this.selected_tag.as_deref()
+                                            == Some(tag_click.as_str())
+                                        {
+                                            this.selected_tag = None;
+                                        } else {
+                                            this.selected_tag = Some(tag_click.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(format!("#{tag}"))
+                            })),
+                    )
+                }),
         )
         // Bottom Connect Row
         .child(
