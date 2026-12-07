@@ -23,6 +23,8 @@ jobs:
   build-and-release:
     name: Build & Release
     runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.release_pkg.outputs.tag }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -148,3 +150,20 @@ jobs:
           prerelease: ${{ github.event.inputs.prerelease || false }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Abre o PR da nova versão em microsoft/winget-pkgs a partir do fork do dono.
+  # Requer o secret WINGET_TOKEN (PAT classic com escopo public_repo).
+  # Só usa o setup com versão no nome: o de nome fixo muda a cada release e quebraria o hash.
+  publish-winget:
+    name: Publish to winget
+    needs: build-and-release
+    if: ${{ github.event.inputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Submit new version to winget-pkgs
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: vluzrmos.WindowsRDPManager
+          release-tag: ${{ needs.build-and-release.outputs.tag }}
+          installers-regex: '^Windows-RDP-Manager-v[\d.]+-build\d+-win-x64-setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
