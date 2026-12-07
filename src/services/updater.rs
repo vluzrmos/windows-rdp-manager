@@ -194,7 +194,7 @@ fn build_http_client_with_redirect(
     timeout: Duration,
     redirect: reqwest::redirect::Policy,
 ) -> Result<reqwest::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    super::ensure_tls_crypto_provider();
     let ua = format!("windows-rdp-manager/{}", build_info::APP_VERSION);
     reqwest::Client::builder()
         .user_agent(ua)

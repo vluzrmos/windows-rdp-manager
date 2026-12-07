@@ -10,6 +10,7 @@ use gpui_kit::{
 use windows_rdp_manager::platform::single_instance::{CliArgs, try_acquire_or_forward};
 use windows_rdp_manager::platform::tray::TrayController;
 use windows_rdp_manager::platform::{AppEvent, window_control};
+use windows_rdp_manager::services::ensure_tls_crypto_provider;
 use windows_rdp_manager::services::storage::StorageService;
 use windows_rdp_manager::ui::actions::bind_keys;
 use windows_rdp_manager::ui::app::RdpManagerApp;
@@ -17,6 +18,7 @@ use windows_rdp_manager::ui::theme::apply_dark_theme;
 
 fn main() {
     window_control::set_app_user_model_id();
+    ensure_tls_crypto_provider();
 
     let cli = CliArgs::from_env();
     let (event_tx, event_rx) = async_channel::unbounded::<AppEvent>();

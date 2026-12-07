@@ -375,6 +375,7 @@ pub fn spawn_session(
     password: &str,
     desktop_size: (u16, u16),
 ) -> Result<(IronRdpHandle, async_channel::Receiver<SessionEvent>)> {
+    super::ensure_tls_crypto_provider();
     let config = build_ironrdp_config(conn, password, desktop_size)?;
     let (rdp_out_tx, mut rdp_out_rx) = output_channel(16);
     let (ui_tx, ui_rx) = async_channel::unbounded::<SessionEvent>();

@@ -910,3 +910,13 @@ fn live_github_update_check() {
     assert!(!rel.version.is_empty());
     assert!(rel.download_url.starts_with("https://github.com/vluzrmos/windows-rdp-manager/releases/download/"));
 }
+
+#[test]
+fn tls_client_config_builder_does_not_panic_with_multiple_providers() {
+    // Regressão: com ring + aws-lc-rs compilados, ClientConfig::builder()
+    // entra em pânico sem provedor padrão (quebrava o handshake TLS do RDP).
+    windows_rdp_manager::services::ensure_tls_crypto_provider();
+    windows_rdp_manager::services::ensure_tls_crypto_provider();
+    assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    let _ = rustls::ClientConfig::builder();
+}
