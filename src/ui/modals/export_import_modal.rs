@@ -9,6 +9,8 @@ use gpui_kit::{
     ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
+use crate::platform::file_dialog;
+use crate::platform::window_control::hwnd_from_window;
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
     field_label, input_container, modal_backdrop, modal_header, primary_btn, secondary_btn,
@@ -257,18 +259,19 @@ fn render_export_tab(
                                     Local::now().format("%Y-%m-%d")
                                 );
                                 let data_save = data_save.clone();
-                                // Usa diálogo assíncrono em thread separada para não abrir um
-                                // message loop Win32 aninhado na thread da UI do GPUI (o que
-                                // causa panic por borrow reentrante).
-                                let dialog = rfd::AsyncFileDialog::new()
-                                    .set_parent(window)
-                                    .set_file_name(&default_name)
-                                    .add_filter("RDP Backup", &["rdpbackup"]);
+                                // Diálogo nativo (IFileSaveDialog) em thread separada; suporta
+                                // pastas sincronizadas na nuvem (OneDrive etc.).
+                                let opts = file_dialog::SaveDialogOptions {
+                                    parent: hwnd_from_window(window),
+                                    title: Some("Salvar backup como...".into()),
+                                    file_name: default_name,
+                                    filter_name: "RDP Backup".into(),
+                                    extension: "rdpbackup".into(),
+                                };
                                 cx.spawn(async move |this, cx| {
-                                    let Some(file) = dialog.save_file().await else {
+                                    let Some(path) = file_dialog::save_file(opts).await else {
                                         return;
                                     };
-                                    let path = file.path().to_path_buf();
                                     let write_res = cx
                                         .background_executor()
                                         .spawn(async move {

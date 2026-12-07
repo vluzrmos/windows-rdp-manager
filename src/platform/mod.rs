@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod file_dialog;
 pub mod jump_list;
 pub mod keyboard_hook;
 pub mod remote_cursor;
