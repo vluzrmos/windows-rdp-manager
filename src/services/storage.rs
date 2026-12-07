@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::models::{AppSettings, ExportData, RdpConnection};
+use crate::models::{AppSettings, ExportData, RdpConnection, UpdateCheckState};
 use crate::services::crypto;
 
 pub struct StorageService {
@@ -48,6 +48,10 @@ impl StorageService {
 
     fn settings_file(&self) -> PathBuf {
         self.data_dir.join("settings.json")
+    }
+
+    fn update_state_file(&self) -> PathBuf {
+        self.data_dir.join("update_state.json")
     }
 
     fn write_atomic(&self, path: &Path, content: &str) -> Result<()> {
@@ -289,6 +293,21 @@ impl StorageService {
         let json = serde_json::to_string_pretty(&settings)?;
         self.write_atomic(&self.settings_file(), &json)?;
         Ok(settings)
+    }
+
+    /// Lê o estado da verificação de atualizações; arquivo ausente ou inválido vira o padrão.
+    pub fn get_update_check_state(&self) -> UpdateCheckState {
+        let _guard = self.io_lock.lock().unwrap();
+        fs::read_to_string(self.update_state_file())
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_update_check_state(&self, state: &UpdateCheckState) -> Result<()> {
+        let _guard = self.io_lock.lock().unwrap();
+        let json = serde_json::to_string_pretty(state)?;
+        self.write_atomic(&self.update_state_file(), &json)
     }
 }
 

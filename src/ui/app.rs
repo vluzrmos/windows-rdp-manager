@@ -1059,29 +1059,17 @@ impl RdpManagerApp {
             return;
         }
 
-        // Verifica periodicamente a cada 4 horas
-        const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
-        const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(5);
+        // O timer só acorda de hora em hora para conferir a janela de 12h persistida em
+        // `update_state.json`; a requisição em si só acontece quando a janela expira.
+        let tick = Duration::from_secs(updater::UPDATE_TIMER_TICK_SECS);
+        let startup_delay =
+            Duration::from_secs(updater::startup_check_delay_secs(std::process::id()));
 
         cx.spawn(async move |this, cx| {
-            if check_on_startup {
-                cx.background_executor().timer(STARTUP_CHECK_DELAY).await;
-                let keep_going = this
-                    .update(cx, |app, cx| {
-                        if app.update_timer_gen != timer_gen || !app.settings.auto_check_updates {
-                            return false;
-                        }
-                        app.check_for_updates(false, cx);
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    return;
-                }
-            }
-
+            let mut wait = if check_on_startup { startup_delay } else { tick };
             loop {
-                cx.background_executor().timer(UPDATE_CHECK_INTERVAL).await;
+                cx.background_executor().timer(wait).await;
+                wait = tick;
                 let keep_going = this
                     .update(cx, |app, cx| {
                         if app.update_timer_gen != timer_gen || !app.settings.auto_check_updates {
@@ -1099,6 +1087,8 @@ impl RdpManagerApp {
         .detach();
     }
 
+    /// Verifica atualizações. `manual = true` ignora a janela de 12h e o backoff do agendamento
+    /// (o backoff ainda impede chamadas à `api.github.com`).
     pub fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.update_status.is_busy()
             || matches!(self.update_status, UpdateStatus::ReadyToInstall { .. })
@@ -1110,14 +1100,33 @@ impl RdpManagerApp {
             return;
         }
 
+        if !manual {
+            let state = self.storage.get_update_check_state();
+            if !updater::should_auto_check(&state, updater::now_unix_secs()) {
+                return;
+            }
+        }
+
         self.update_status = UpdateStatus::Checking;
         cx.notify();
 
         let current_version = build_info::APP_VERSION;
+        let storage = self.storage.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { updater::check_latest_release(current_version) })
+                .spawn(async move {
+                    let mut state = storage.get_update_check_state();
+                    let res = updater::check_latest_release(
+                        current_version,
+                        &mut state,
+                        updater::now_unix_secs(),
+                    );
+                    if let Err(err) = storage.save_update_check_state(&state) {
+                        eprintln!("[updater] falha ao salvar estado da verificação: {err}");
+                    }
+                    res
+                })
                 .await;
 
             let _ = this.update(cx, |app, cx| match result {

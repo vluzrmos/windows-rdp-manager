@@ -677,6 +677,169 @@ fn updater_semver_and_asset_selection() {
 }
 
 #[test]
+fn updater_extract_tag_from_location() {
+    use windows_rdp_manager::services::updater::extract_tag_from_location;
+
+    let base = "https://github.com/vluzrmos/windows-rdp-manager/releases/tag/";
+    assert_eq!(
+        extract_tag_from_location(&format!("{base}v1.6.15")).as_deref(),
+        Some("v1.6.15")
+    );
+    assert_eq!(
+        extract_tag_from_location(&format!("{base}v1.6.15/")).as_deref(),
+        Some("v1.6.15")
+    );
+    assert_eq!(
+        extract_tag_from_location(&format!("{base}v1.6.15?foo=bar")).as_deref(),
+        Some("v1.6.15")
+    );
+    assert_eq!(
+        extract_tag_from_location(&format!("{base}v1.6.15#notes")).as_deref(),
+        Some("v1.6.15")
+    );
+    assert_eq!(
+        extract_tag_from_location(&format!("{base}v1.6.15/?a=1#b")).as_deref(),
+        Some("v1.6.15")
+    );
+    // Location relativo também é aceito
+    assert_eq!(
+        extract_tag_from_location("/vluzrmos/windows-rdp-manager/releases/tag/v2.0.0").as_deref(),
+        Some("v2.0.0")
+    );
+
+    // Sem /releases/tag/ (ex.: repositório sem releases redireciona para /releases)
+    assert_eq!(
+        extract_tag_from_location("https://github.com/vluzrmos/windows-rdp-manager/releases"),
+        None
+    );
+    assert_eq!(extract_tag_from_location("https://github.com/login"), None);
+    assert_eq!(extract_tag_from_location(base), None);
+    assert_eq!(extract_tag_from_location(&format!("{base}?x=1")), None);
+    // Tag com caracteres inválidos é rejeitada (evita injeção na URL de download)
+    assert_eq!(extract_tag_from_location(&format!("{base}v1/../evil")), None);
+    assert_eq!(extract_tag_from_location(&format!("{base}v1%2F..")), None);
+}
+
+#[test]
+fn updater_fallback_download_url() {
+    use windows_rdp_manager::services::updater::{
+        STABLE_SETUP_ASSET_NAME, STABLE_STANDALONE_ASSET_NAME, fallback_asset_name,
+        fallback_download_url, fallback_release_info, is_valid_download_url,
+    };
+
+    assert_eq!(fallback_asset_name(true), STABLE_SETUP_ASSET_NAME);
+    assert_eq!(fallback_asset_name(false), STABLE_STANDALONE_ASSET_NAME);
+    assert_eq!(
+        fallback_download_url("v1.6.15", "Windows-RDP-Manager-win-x64-setup.exe"),
+        "https://github.com/vluzrmos/windows-rdp-manager/releases/download/v1.6.15/Windows-RDP-Manager-win-x64-setup.exe"
+    );
+
+    let rel = fallback_release_info("v1.6.15", true);
+    assert_eq!(rel.version, "1.6.15");
+    assert_eq!(rel.tag_name, "v1.6.15");
+    assert_eq!(rel.name, "v1.6.15");
+    assert!(rel.is_installer);
+    assert_eq!(rel.asset_name, STABLE_SETUP_ASSET_NAME);
+    assert_eq!(rel.asset_size, 0);
+    assert!(rel.notes.is_empty());
+    assert!(is_valid_download_url(&rel.download_url));
+    assert_eq!(
+        rel.html_url,
+        "https://github.com/vluzrmos/windows-rdp-manager/releases/tag/v1.6.15"
+    );
+
+    let standalone = fallback_release_info("v1.6.15", false);
+    assert!(!standalone.is_installer);
+    assert!(standalone.download_url.ends_with("/v1.6.15/Windows-RDP-Manager-win-x64.exe"));
+}
+
+#[test]
+fn updater_auto_check_schedule() {
+    use windows_rdp_manager::models::UpdateCheckState;
+    use windows_rdp_manager::services::updater::{
+        UPDATE_CHECK_INTERVAL_SECS, should_auto_check, startup_check_delay_secs,
+    };
+
+    assert_eq!(UPDATE_CHECK_INTERVAL_SECS, 43_200);
+    let now = 1_800_000_000;
+
+    // Nunca checou → checa
+    assert!(should_auto_check(&UpdateCheckState::default(), now));
+
+    let mut state = UpdateCheckState {
+        last_update_check: now - 43_199,
+        ..Default::default()
+    };
+    assert!(!should_auto_check(&state, now));
+    state.last_update_check = now - 43_200;
+    assert!(should_auto_check(&state, now));
+
+    // Backoff ativo bloqueia mesmo com a janela expirada
+    state.update_backoff_until = now + 1;
+    assert!(!should_auto_check(&state, now));
+    state.update_backoff_until = now;
+    assert!(should_auto_check(&state, now));
+
+    // Relógio voltou (última checagem "no futuro") → não fica travado
+    state.last_update_check = now + 10_000;
+    assert!(should_auto_check(&state, now));
+
+    // Jitter de startup: 45s + (pid % 60)s
+    assert_eq!(startup_check_delay_secs(0), 45);
+    assert_eq!(startup_check_delay_secs(59), 104);
+    assert_eq!(startup_check_delay_secs(60), 45);
+    assert_eq!(startup_check_delay_secs(1234), 45 + 34);
+
+    // Persistência e compatibilidade com arquivo ausente/legado
+    let dir = TempDir::new().unwrap();
+    let storage = StorageService::with_dir(dir.path().to_path_buf());
+    assert_eq!(storage.get_update_check_state(), UpdateCheckState::default());
+    let saved = UpdateCheckState {
+        last_update_check: now,
+        last_update_etag: Some("W/\"abc\"".into()),
+        update_backoff_until: now + 3600,
+        cached_release: None,
+    };
+    storage.save_update_check_state(&saved).unwrap();
+    assert_eq!(storage.get_update_check_state(), saved);
+    let raw = std::fs::read_to_string(dir.path().join("update_state.json")).unwrap();
+    assert!(raw.contains("lastUpdateCheck"));
+    assert!(raw.contains("lastUpdateEtag"));
+    assert!(raw.contains("updateBackoffUntil"));
+}
+
+#[test]
+fn updater_backoff_calculation() {
+    use windows_rdp_manager::services::updater::compute_backoff_until;
+
+    let now = 1_800_000_000;
+
+    // Retry-After com clamp em 60..=86400
+    assert_eq!(compute_backoff_until(now, Some("120"), None), now + 120);
+    assert_eq!(compute_backoff_until(now, Some("5"), None), now + 60);
+    assert_eq!(compute_backoff_until(now, Some("999999"), None), now + 86_400);
+    // Retry-After tem prioridade sobre X-RateLimit-Reset
+    assert_eq!(
+        compute_backoff_until(now, Some("300"), Some(&(now + 1000).to_string())),
+        now + 300
+    );
+
+    // X-RateLimit-Reset futuro → reset + 5
+    let reset = (now + 1000).to_string();
+    assert_eq!(compute_backoff_until(now, None, Some(&reset)), now + 1005);
+    // ... limitado a 24h
+    let far = (now + 200_000).to_string();
+    assert_eq!(compute_backoff_until(now, None, Some(&far)), now + 86_400);
+    // Reset no passado ou inválido é ignorado → 1h
+    let past = (now - 10).to_string();
+    assert_eq!(compute_backoff_until(now, None, Some(&past)), now + 3600);
+    assert_eq!(compute_backoff_until(now, Some("abc"), Some("xyz")), now + 3600);
+
+    // Sem headers → 1h
+    assert_eq!(compute_backoff_until(now, None, None), now + 3600);
+}
+
+#[test]
 fn settings_update_defaults_and_backwards_compat() {
     use windows_rdp_manager::models::AppSettings;
 
@@ -736,9 +899,12 @@ fn updater_spawn_hidden_powershell_executes_script() {
 #[test]
 #[ignore = "Requer acesso à internet (API pública do GitHub)"]
 fn live_github_update_check() {
-    use windows_rdp_manager::services::updater::check_latest_release;
+    use windows_rdp_manager::models::UpdateCheckState;
+    use windows_rdp_manager::services::updater::{check_latest_release, now_unix_secs};
 
-    let res = check_latest_release("1.0.0").expect("consulta à API do GitHub deve funcionar");
+    let mut state = UpdateCheckState::default();
+    let res = check_latest_release("1.0.0", &mut state, now_unix_secs())
+        .expect("consulta ao GitHub deve funcionar");
     let rel = res.expect("deve encontrar um release mais novo que 1.0.0");
     println!("Found release: {} ({})", rel.tag_name, rel.asset_name);
     assert!(!rel.version.is_empty());

@@ -3,17 +3,34 @@ use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
 use crate::build_info;
+use crate::models::{CachedAsset, CachedRelease, UpdateCheckState};
 
+/// Página HTML do último release: responde `302` para `.../releases/tag/<tag>` e não consome
+/// o rate limit de 60 req/h da `api.github.com`.
+pub const GITHUB_LATEST_RELEASE_PAGE_URL: &str =
+    "https://github.com/vluzrmos/windows-rdp-manager/releases/latest";
 pub const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/vluzrmos/windows-rdp-manager/releases/latest";
 pub const ALLOWED_DOWNLOAD_PREFIX: &str =
     "https://github.com/vluzrmos/windows-rdp-manager/releases/download/";
 pub const ALLOWED_HTML_PREFIX: &str = "https://github.com/vluzrmos/windows-rdp-manager/";
+
+/// Nomes estáveis (sem versão/build) publicados em todo release, usados no fallback sem API.
+pub const STABLE_SETUP_ASSET_NAME: &str = "Windows-RDP-Manager-win-x64-setup.exe";
+pub const STABLE_STANDALONE_ASSET_NAME: &str = "Windows-RDP-Manager-win-x64.exe";
+
+/// Intervalo mínimo entre verificações automáticas (12h).
+pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 12 * 60 * 60;
+/// Período em que o timer acorda só para conferir se a janela de 12h expirou.
+pub const UPDATE_TIMER_TICK_SECS: u64 = 60 * 60;
+const STARTUP_CHECK_BASE_DELAY_SECS: u64 = 45;
+const MAX_BACKOFF_SECS: u64 = 24 * 60 * 60;
+const DEFAULT_BACKOFF_SECS: u64 = 60 * 60;
 
 const UPDATE_TEMP_DIR_NAME: &str = "windows-rdp-manager-update";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -170,12 +187,20 @@ pub fn select_release_asset(
 }
 
 fn build_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    build_http_client_with_redirect(timeout, reqwest::redirect::Policy::default())
+}
+
+fn build_http_client_with_redirect(
+    timeout: Duration,
+    redirect: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let ua = format!("windows-rdp-manager/{}", build_info::APP_VERSION);
     reqwest::Client::builder()
         .user_agent(ua)
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
+        .redirect(redirect)
         .build()
         .map_err(|e| format!("Falha ao inicializar cliente HTTP: {e}"))
 }
@@ -187,78 +212,295 @@ fn build_tokio_rt() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| format!("Falha ao inicializar runtime assíncrono: {e}"))
 }
 
-/// Consulta o último release no GitHub. Retorna `Ok(Some(ReleaseInfo))` se houver versão mais nova.
-pub fn check_latest_release(current_version: &str) -> Result<Option<ReleaseInfo>, String> {
-    let rt = build_tokio_rt()?;
-    let client = build_http_client(Duration::from_secs(15))?;
+/// Unix (segundos) atual.
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 
-    let release: Option<GithubReleaseResponse> = rt.block_on(async {
-        let resp = client
-            .get(GITHUB_LATEST_RELEASE_URL)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .map_err(|e| format!("Não foi possível conectar ao GitHub: {e}"))?;
+/// Atraso inicial da verificação automática no startup: `45s + (pid % 60)s`.
+///
+/// O jitter evita que várias instâncias/apps iniciados juntos consultem o GitHub no mesmo segundo.
+pub fn startup_check_delay_secs(pid: u32) -> u64 {
+    STARTUP_CHECK_BASE_DELAY_SECS + u64::from(pid % 60)
+}
 
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err(format!(
-                "GitHub retornou erro HTTP {}",
-                resp.status().as_u16()
-            ));
-        }
-
-        let parsed = resp
-            .json::<GithubReleaseResponse>()
-            .await
-            .map_err(|e| format!("Resposta inválida da API do GitHub: {e}"))?;
-        Ok(Some(parsed))
-    })?;
-
-    let Some(release) = release else {
-        return Ok(None);
-    };
-
-    if release.draft || release.prerelease {
-        return Ok(None);
+/// Regra de agendamento das verificações automáticas: só checa se a janela de 12h expirou
+/// desde `last_update_check` e não há backoff ativo.
+///
+/// Um `last_update_check` no futuro (relógio voltou) é tratado como janela expirada.
+pub fn should_auto_check(state: &UpdateCheckState, now: u64) -> bool {
+    if now < state.update_backoff_until {
+        return false;
     }
-
-    if !is_newer_version(current_version, &release.tag_name) {
-        return Ok(None);
+    if state.last_update_check > now {
+        return true;
     }
+    now - state.last_update_check >= UPDATE_CHECK_INTERVAL_SECS
+}
 
-    let prefer_installer = is_inno_setup_install();
-    let Some((asset, is_installer)) = select_release_asset(&release.assets, prefer_installer)
-    else {
-        return Err("O último release no GitHub não possui um executável Windows compatível.".into());
-    };
+/// Calcula até quando suspender chamadas ao GitHub após um `403`/`429`.
+///
+/// Ordem: `Retry-After` (segundos, limitado a 60..=86400) → `X-RateLimit-Reset` futuro
+/// (`min(reset + 5, now + 86400)`) → `now + 3600`.
+pub fn compute_backoff_until(
+    now: u64,
+    retry_after: Option<&str>,
+    ratelimit_reset: Option<&str>,
+) -> u64 {
+    if let Some(secs) = retry_after.and_then(|v| v.trim().parse::<u64>().ok()) {
+        return now + secs.clamp(60, MAX_BACKOFF_SECS);
+    }
+    if let Some(reset) = ratelimit_reset.and_then(|v| v.trim().parse::<u64>().ok())
+        && reset > now
+    {
+        return reset.saturating_add(5).min(now + MAX_BACKOFF_SECS);
+    }
+    now + DEFAULT_BACKOFF_SECS
+}
 
-    let html_url = if release.html_url.starts_with(ALLOWED_HTML_PREFIX) {
-        release.html_url
+/// Extrai a tag do header `Location` de `releases/latest` (ex.: `.../releases/tag/v1.6.15`).
+///
+/// Descarta `?query`, `#fragment` e barra final. Retorna `None` se a URL não apontar para
+/// `/releases/tag/<tag>` ou se a tag tiver caracteres inesperados.
+pub fn extract_tag_from_location(location: &str) -> Option<String> {
+    const MARKER: &str = "/releases/tag/";
+    let location = location.trim();
+    let end = location.find(['?', '#']).unwrap_or(location.len());
+    let without_query = &location[..end];
+    let start = without_query.rfind(MARKER)? + MARKER.len();
+    let tag = without_query[start..].trim_end_matches('/');
+    let valid = !tag.is_empty()
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    valid.then(|| tag.to_string())
+}
+
+/// Nome estável do asset publicado em todo release (ver `.github/workflows/release.yml`).
+pub fn fallback_asset_name(is_installer: bool) -> &'static str {
+    if is_installer {
+        STABLE_SETUP_ASSET_NAME
     } else {
-        format!("{ALLOWED_HTML_PREFIX}releases/latest")
+        STABLE_STANDALONE_ASSET_NAME
+    }
+}
+
+/// URL determinística de download: `.../releases/download/<tag>/<asset>`.
+pub fn fallback_download_url(tag: &str, asset_name: &str) -> String {
+    format!("{ALLOWED_DOWNLOAD_PREFIX}{tag}/{asset_name}")
+}
+
+/// Monta um `ReleaseInfo` sem depender da API do GitHub (sem notas e sem tamanho conhecido).
+pub fn fallback_release_info(tag: &str, prefer_installer: bool) -> ReleaseInfo {
+    let version = normalize_version_string(tag);
+    let asset_name = fallback_asset_name(prefer_installer).to_string();
+    ReleaseInfo {
+        name: format!("v{version}"),
+        version,
+        tag_name: tag.to_string(),
+        notes: String::new(),
+        html_url: format!("{ALLOWED_HTML_PREFIX}releases/tag/{tag}"),
+        download_url: fallback_download_url(tag, &asset_name),
+        asset_name,
+        asset_size: 0,
+        is_installer: prefer_installer,
+    }
+}
+
+/// Converte o release (da API ou do cache) em `ReleaseInfo`, se tiver um `.exe` compatível.
+fn release_info_from_cached(cached: &CachedRelease, prefer_installer: bool) -> Option<ReleaseInfo> {
+    let assets: Vec<GithubAsset> = cached
+        .assets
+        .iter()
+        .map(|a| GithubAsset {
+            name: a.name.clone(),
+            browser_download_url: a.browser_download_url.clone(),
+            size: a.size,
+        })
+        .collect();
+    let (asset, is_installer) = select_release_asset(&assets, prefer_installer)?;
+
+    let html_url = if cached.html_url.starts_with(ALLOWED_HTML_PREFIX) {
+        cached.html_url.clone()
+    } else {
+        format!("{ALLOWED_HTML_PREFIX}releases/tag/{}", cached.tag_name)
+    };
+    let version = normalize_version_string(&cached.tag_name);
+    let name = if cached.name.trim().is_empty() {
+        format!("v{version}")
+    } else {
+        cached.name.clone()
     };
 
-    let version = normalize_version_string(&release.tag_name);
-    let name = release
-        .name
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| format!("v{version}"));
-    let notes = release.body.unwrap_or_default().trim().to_string();
-
-    Ok(Some(ReleaseInfo {
+    Some(ReleaseInfo {
         version,
-        tag_name: release.tag_name,
+        tag_name: cached.tag_name.clone(),
         name,
-        notes,
+        notes: cached.notes.trim().to_string(),
         html_url,
         asset_name: asset.name.clone(),
         download_url: asset.browser_download_url.clone(),
         asset_size: asset.size,
         is_installer,
-    }))
+    })
+}
+
+fn header_str(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+}
+
+fn is_rate_limited(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+enum ApiOutcome {
+    Fresh(CachedRelease, Option<String>),
+    NotModified,
+    RateLimited(u64),
+    Failed,
+}
+
+/// Verifica se há versão mais nova que `current_version`, atualizando `state` (o chamador persiste).
+///
+/// 1. `HEAD github.com/.../releases/latest` sem seguir redirect; a tag vem do `Location`.
+///    Sem tag mais nova → encerra sem tocar em `api.github.com`.
+/// 2. Só com tag mais nova (e fora de backoff) consulta a API com `If-None-Match` para
+///    enriquecer (notas, URLs exatas). Qualquer falha da API cai no fallback determinístico.
+pub fn check_latest_release(
+    current_version: &str,
+    state: &mut UpdateCheckState,
+    now: u64,
+) -> Result<Option<ReleaseInfo>, String> {
+    state.last_update_check = now;
+
+    let rt = build_tokio_rt()?;
+    let head_client = build_http_client_with_redirect(
+        Duration::from_secs(15),
+        reqwest::redirect::Policy::none(),
+    )?;
+
+    let head = rt.block_on(async {
+        head_client
+            .head(GITHUB_LATEST_RELEASE_PAGE_URL)
+            .send()
+            .await
+            .map_err(|e| format!("Não foi possível conectar ao GitHub: {e}"))
+    })?;
+
+    let status = head.status();
+    if is_rate_limited(status) {
+        state.update_backoff_until = compute_backoff_until(
+            now,
+            header_str(head.headers(), "retry-after").as_deref(),
+            header_str(head.headers(), "x-ratelimit-reset").as_deref(),
+        );
+        return Err(format!(
+            "GitHub limitou temporariamente as consultas (HTTP {}). Tente mais tarde.",
+            status.as_u16()
+        ));
+    }
+    if !status.is_redirection() {
+        // 200 (sem releases publicados), 404 ou inesperado: nada a fazer.
+        return Ok(None);
+    }
+    let Some(tag) = header_str(head.headers(), "location")
+        .as_deref()
+        .and_then(extract_tag_from_location)
+    else {
+        return Ok(None);
+    };
+    if !is_newer_version(current_version, &tag) {
+        return Ok(None);
+    }
+
+    let prefer_installer = is_inno_setup_install();
+    let fallback = fallback_release_info(&tag, prefer_installer);
+
+    if now < state.update_backoff_until {
+        return Ok(Some(fallback));
+    }
+
+    let api_client = build_http_client(Duration::from_secs(15))?;
+    let etag = state
+        .cached_release
+        .as_ref()
+        .and(state.last_update_etag.clone());
+
+    let outcome = rt.block_on(async {
+        let mut req = api_client
+            .get(GITHUB_LATEST_RELEASE_URL)
+            .header("Accept", "application/vnd.github+json");
+        if let Some(etag) = &etag {
+            req = req.header("If-None-Match", etag.as_str());
+        }
+        let Ok(resp) = req.send().await else {
+            return ApiOutcome::Failed;
+        };
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return ApiOutcome::NotModified;
+        }
+        if is_rate_limited(status) {
+            return ApiOutcome::RateLimited(compute_backoff_until(
+                now,
+                header_str(resp.headers(), "retry-after").as_deref(),
+                header_str(resp.headers(), "x-ratelimit-reset").as_deref(),
+            ));
+        }
+        if !status.is_success() {
+            return ApiOutcome::Failed;
+        }
+        let new_etag = header_str(resp.headers(), "etag");
+        match resp.json::<GithubReleaseResponse>().await {
+            Ok(r) if !r.draft && !r.prerelease => ApiOutcome::Fresh(
+                CachedRelease {
+                    tag_name: r.tag_name,
+                    name: r.name.unwrap_or_default(),
+                    notes: r.body.unwrap_or_default(),
+                    html_url: r.html_url,
+                    assets: r
+                        .assets
+                        .into_iter()
+                        .map(|a| CachedAsset {
+                            name: a.name,
+                            browser_download_url: a.browser_download_url,
+                            size: a.size,
+                        })
+                        .collect(),
+                },
+                new_etag,
+            ),
+            _ => ApiOutcome::Failed,
+        }
+    });
+
+    match outcome {
+        ApiOutcome::Fresh(cached, new_etag) => {
+            state.last_update_etag = new_etag;
+            state.cached_release = Some(cached);
+        }
+        ApiOutcome::NotModified => {}
+        ApiOutcome::RateLimited(until) => {
+            state.update_backoff_until = until;
+            return Ok(Some(fallback));
+        }
+        ApiOutcome::Failed => return Ok(Some(fallback)),
+    }
+
+    // Usa os dados da API apenas se forem do mesmo release apontado pelo HEAD.
+    let enriched = state
+        .cached_release
+        .as_ref()
+        .filter(|c| normalize_version_string(&c.tag_name) == normalize_version_string(&tag))
+        .and_then(|c| release_info_from_cached(c, prefer_installer));
+
+    Ok(Some(enriched.unwrap_or(fallback)))
 }
 
 fn update_temp_dir() -> PathBuf {

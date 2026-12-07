@@ -69,3 +69,47 @@ fn default_true() -> bool {
 fn default_group() -> String {
     "Geral".to_string()
 }
+
+/// Estado persistido da verificação de atualizações (arquivo `update_state.json`).
+///
+/// Fica separado de `settings.json` para não ser sobrescrito quando o usuário salva as
+/// configurações enquanto uma verificação roda em segundo plano.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckState {
+    /// Unix (segundos) da última tentativa de verificação.
+    #[serde(default)]
+    pub last_update_check: u64,
+    /// ETag da última resposta `200` de `api.github.com/.../releases/latest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_etag: Option<String>,
+    /// Unix (segundos) até quando não se deve consultar a API nem checar automaticamente.
+    #[serde(default)]
+    pub update_backoff_until: u64,
+    /// Release em cache associado a `last_update_etag` (usado quando a API responde `304`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_release: Option<CachedRelease>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedRelease {
+    pub tag_name: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub html_url: String,
+    #[serde(default)]
+    pub assets: Vec<CachedAsset>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedAsset {
+    pub name: String,
+    pub browser_download_url: String,
+    #[serde(default)]
+    pub size: u64,
+}

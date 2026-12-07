@@ -123,7 +123,14 @@ jobs:
           $standalonePath = "release/${baseName}.exe"
           Copy-Item "target/release/windows-rdp-manager.exe" $standalonePath -Force
 
-          foreach ($artifact in @("release/${setupName}.exe", $standalonePath)) {
+          # Cópias com nome estável (sem versão/build): o updater monta a URL
+          # releases/download/<tag>/<nome> sem precisar da api.github.com.
+          $stableSetupPath = "release/Windows-RDP-Manager-win-x64-setup.exe"
+          $stableStandalonePath = "release/Windows-RDP-Manager-win-x64.exe"
+          Copy-Item "release/${setupName}.exe" $stableSetupPath -Force
+          Copy-Item $standalonePath $stableStandalonePath -Force
+
+          foreach ($artifact in @("release/${setupName}.exe", $standalonePath, $stableSetupPath, $stableStandalonePath)) {
             if (-not (Test-Path $artifact)) {
               Write-Error "Artefato esperado não encontrado: $artifact"
               exit 1
