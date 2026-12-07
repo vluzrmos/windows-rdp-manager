@@ -1,6 +1,6 @@
 [package]
 name = "windows-rdp-manager"
-version = "1.6.12"
+version = "1.6.13"
 edition = "2024"
 authors = ["Vagner Luz do Carmo"]
 description = "Gerenciador profissional e seguro de perfis e conexões RDP para Windows"
