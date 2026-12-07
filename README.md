@@ -103,6 +103,27 @@ Observação: o xrdp utiliza TLS com certificado autoassinado (sem NLA).
 - `Esc`: Fechar modal aberto
 - `Duplo Clique`: Conectar imediatamente ao servidor
 
+---
+
+## ⚠️ Problemas Conhecidos
+
+### Erro ao salvar backup em Documentos / Imagens / Área de Trabalho (Acesso Controlado a Pastas)
+
+Se o **Acesso Controlado a Pastas** (proteção contra ransomware do Windows Defender) estiver ativo, o Windows bloqueia apps não permitidos de gravar nas pastas protegidas — `Documentos`, `Imagens`, `Área de Trabalho` etc., **inclusive quando estão redirecionadas para o OneDrive**. Nesse caso o Windows devolve um erro enganoso, como *"Arquivo não encontrado"* / *"O sistema não pode encontrar o arquivo especificado"* (os error 2), em vez de "acesso negado".
+
+O app detecta essa situação ao exportar um backup e mostra o aviso **"Gravação bloqueada pelo Windows Defender"** com um botão para abrir a tela de proteção contra ransomware. O bloqueio também aparece no Visualizador de Eventos em `Microsoft-Windows-Windows Defender/Operational` (Event ID `1123`).
+
+O app não contorna essa proteção (ela é uma barreira de segurança). Para resolver, escolha uma das opções:
+
+1. **Pela interface:** Segurança do Windows → Proteção contra vírus e ameaças → Gerenciar proteção contra ransomware → **Permitir um app por meio de Acesso a pastas controladas** → **Adicionar um aplicativo permitido** → *Aplicativos bloqueados recentemente* (o `Windows RDP Manager.exe` aparece lá).
+2. **Pelo PowerShell (como Administrador):**
+
+   ```powershell
+   Add-MpPreference -ControlledFolderAccessAllowedApplications "$env:LOCALAPPDATA\Programs\windows-rdp-manager\Windows RDP Manager.exe"
+   ```
+
+3. **Ou** salve o backup em uma pasta não protegida (por exemplo, `Downloads` ou outra unidade).
+
 ## Licença
 
 Distribuído sob a licença [MIT](LICENSE.md).

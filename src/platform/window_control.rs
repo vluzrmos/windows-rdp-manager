@@ -122,6 +122,21 @@ pub fn current_monitor_size(hwnd_raw: isize) -> Option<(u16, u16)> {
     }
 }
 
+/// Abre a tela "Proteção contra ransomware" (Acesso Controlado a Pastas) da
+/// Segurança do Windows, onde o usuário pode permitir o app.
+pub fn open_defender_ransomware_protection() {
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            w!("windowsdefender://ransomwareprotection"),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 /// Abre apenas URLs pertencentes ao repositório oficial do projeto no navegador padrão.
 pub fn open_external_url(url: &str) {
     let allowed = url == REPOSITORY_URL

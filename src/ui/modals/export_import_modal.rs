@@ -31,12 +31,41 @@ pub struct ExportImportModalState {
     pub exported_data: Option<String>,
     pub export_error: Option<String>,
     pub is_exporting: bool,
+    /// Falha ao gravar o arquivo `.rdpbackup` no disco.
+    pub save_error: Option<SaveFileError>,
 
     pub import_payload: Entity<TextareaState>,
     pub import_password: Entity<InputState>,
     pub import_success: Option<String>,
     pub import_error: Option<String>,
     pub is_importing: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SaveFileError {
+    pub path: String,
+    pub detail: String,
+    /// Provável bloqueio do Acesso Controlado a Pastas (Windows Defender).
+    pub blocked_by_defender: bool,
+}
+
+impl SaveFileError {
+    /// O Acesso Controlado a Pastas do Defender bloqueia apps não permitidos de
+    /// gravar em pastas protegidas (Documentos, Imagens, Área de Trabalho —
+    /// inclusive quando redirecionadas para o OneDrive) e o driver devolve
+    /// `ERROR_FILE_NOT_FOUND` (os error 2) ou acesso negado, mesmo com a pasta
+    /// existindo.
+    pub fn from_io(path: &std::path::Path, err: &std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        let parent_exists = path.parent().is_some_and(|p| p.is_dir());
+        let blocked_by_defender = parent_exists
+            && matches!(err.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied);
+        Self {
+            path: path.display().to_string(),
+            detail: err.to_string(),
+            blocked_by_defender,
+        }
+    }
 }
 
 impl ExportImportModalState {
@@ -68,6 +97,7 @@ impl ExportImportModalState {
             exported_data: None,
             export_error: None,
             is_exporting: false,
+            save_error: None,
             import_payload,
             import_password,
             import_success: None,
@@ -276,19 +306,27 @@ fn render_export_tab(
                                         .background_executor()
                                         .spawn(async move {
                                             std::fs::write(&path, data_save.as_bytes())
+                                                .map_err(|e| SaveFileError::from_io(&path, &e))
                                         })
                                         .await;
-                                    let _ = this.update(cx, |app, cx| match write_res {
-                                        Ok(()) => app.show_toast(
-                                            "Backup salvo com sucesso!",
-                                            ToastKind::Success,
-                                            cx,
-                                        ),
-                                        Err(e) => app.show_toast(
-                                            format!("Erro ao salvar arquivo: {e}"),
-                                            ToastKind::Error,
-                                            cx,
-                                        ),
+                                    let _ = this.update(cx, |app, cx| {
+                                        let ok = write_res.is_ok();
+                                        if let Some(m) = &mut app.export_import_modal {
+                                            m.save_error = write_res.err();
+                                        }
+                                        if ok {
+                                            app.show_toast(
+                                                "Backup salvo com sucesso!",
+                                                ToastKind::Success,
+                                                cx,
+                                            );
+                                        } else {
+                                            app.show_toast(
+                                                "Não foi possível salvar o arquivo de backup.",
+                                                ToastKind::Error,
+                                                cx,
+                                            );
+                                        }
                                     });
                                 })
                                 .detach();
@@ -308,6 +346,9 @@ fn render_export_tab(
                         }),
                     )),
             )
+            .when_some(state.save_error.as_ref(), |el, err| {
+                el.child(save_error_box(err, cx))
+            })
             .child(
                 div()
                     .id("exp-reset-btn")
@@ -321,6 +362,7 @@ fn render_export_tab(
                         if let Some(m) = &mut this.export_import_modal {
                             m.exported_data = None;
                             m.export_error = None;
+                            m.save_error = None;
                             m.export_password
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                             m.export_password_confirm
@@ -515,6 +557,63 @@ fn render_import_tab(
                 this.submit_import_backup(cx);
             }),
         ))
+        .into_any_element()
+}
+
+/// Aviso de falha ao gravar o backup. Quando o erro indica bloqueio do Acesso
+/// Controlado a Pastas, explica a causa e oferece atalho para a tela do Defender.
+fn save_error_box(err: &SaveFileError, cx: &mut Context<RdpManagerApp>) -> AnyElement {
+    let (title, body) = if err.blocked_by_defender {
+        (
+            "Gravação bloqueada pelo Windows Defender",
+            "O Acesso Controlado a Pastas (proteção contra ransomware) impediu o \
+             Windows RDP Manager de gravar nesta pasta. Permita o app em Segurança do \
+             Windows → Proteção contra vírus e ameaças → Gerenciar proteção contra \
+             ransomware → Permitir um app por meio de Acesso a pastas controladas, \
+             ou salve em outra pasta.",
+        )
+    } else {
+        ("Erro ao salvar arquivo", "")
+    };
+
+    div()
+        .p(px(12.))
+        .rounded(px(8.))
+        .bg(theme::color_alpha(theme::ROSE_950, 0.5))
+        .border_1()
+        .border_color(rgb(theme::ROSE_800))
+        .text_xs()
+        .text_color(rgb(theme::ROSE_300))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(Icon::new(IconName::TriangleAlert).size(px(15.)))
+                .child(title),
+        )
+        .when(!body.is_empty(), |el| el.child(body))
+        .child(
+            div()
+                .text_color(rgb(theme::TEXT_SLATE_400))
+                .child(format!("{} — {}", err.path, err.detail)),
+        )
+        .when(err.blocked_by_defender, |el| {
+            el.child(
+                div().flex().flex_row().child(secondary_btn(
+                    "exp-open-defender",
+                    "Abrir Proteção contra ransomware",
+                    cx.listener(|_, _, _, _| {
+                        crate::platform::window_control::open_defender_ransomware_protection();
+                    }),
+                )),
+            )
+        })
         .into_any_element()
 }
 
