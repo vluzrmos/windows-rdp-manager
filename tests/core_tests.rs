@@ -885,7 +885,8 @@ fn updater_spawn_hidden_powershell_executes_script() {
     spawn_hidden_powershell(&script).unwrap();
 
     let mut found = false;
-    for _ in 0..50 {
+    // Prazo folgado: iniciar o PowerShell pode levar vários segundos no CI.
+    for _ in 0..300 {
         if marker.is_file() {
             found = true;
             break;

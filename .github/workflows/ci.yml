@@ -10,6 +10,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # O GitHub apaga caches sem uso por 7 dias; sem isto, o primeiro build após uma pausa
+  # recompila todas as dependências do zero.
+  schedule:
+    - cron: '17 6 * * 1,4'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -32,6 +36,7 @@ jobs:
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
 
       - name: Configure fast linker (lld-link)
         shell: pwsh
@@ -70,6 +75,7 @@ jobs:
         with:
           shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
 
       - name: Configure fast linker (lld-link)
         shell: pwsh
