@@ -2,7 +2,7 @@
 
 Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis de Área de Trabalho Remota (**RDP**) no Windows, com cliente RDP embutido em Rust puro (**IronRDP**) em abas e janelas desassociadas — em um único executável, sem depender de `mstsc.exe` ou runtimes externos.
 
-![Dashboard Principal - Windows RDP Manager](docs/screenshots/01-dashboard-grid.png)
+![Dashboard Principal - Windows RDP Manager](docs/screenshots/dashboard.svg)
 
 ---
 
@@ -70,13 +70,14 @@ O executável único gerado fica em:
 ### Imagem de apresentação
 
 ```powershell
-# Recria docs/screenshots/01-dashboard-grid.png em 2560x1440 (requer PowerShell 7)
+# Recria docs/screenshots/dashboard.svg (requer PowerShell 7)
+pwsh scripts/generate-readme-svg.ps1
+
+# Captura o app real em target/dashboard-reference.png, para comparar com o SVG
 pwsh scripts/generate-screenshots.ps1
 ```
 
-O script abre o app real com conexões fictícias, definidas em `examples/screenshot.rs`, em uma pasta temporária: não usa os dados nem a instância do aplicativo instalado. A nitidez não depende do monitor; use `-Width`, `-Height` e `-Scale` para mudar o tamanho.
-
-As releases publicadas no GitHub Actions incluem o instalador/atualizador one-click (`-setup.exe`, Inno Setup em `build/installer.iss`, que atualiza versões instaladas no sistema e migra instalações antigas da v1) e o executável portátil único (`.exe`, sem necessidade de instalação ou extração).
+O SVG é desenhado pelo script, não capturado: se a interface mudar, compare com a captura e ajuste as medidas nele. A captura abre o app com as conexões fictícias de `examples/screenshot.rs` em uma pasta temporária. Nenhum dos dois usa os dados ou a instância do aplicativo instalado.
 
 ---
 

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Gera a imagem de apresentação do README em alta resolução.
+  Captura a tela principal em alta resolução, como referência para generate-readme-svg.ps1.
 .DESCRIPTION
   Compila e abre examples/screenshot.rs (app real, com dados fictícios em pasta temporária),
   renderiza a janela na escala pedida, mesmo em monitor comum, e salva só a área do app.
@@ -9,10 +9,10 @@
   pwsh scripts/generate-screenshots.ps1
 #>
 param(
-    [int]$Width = 1280,
-    [int]$Height = 720,
+    [int]$Width = 1120,
+    [int]$Height = 680,
     [ValidateRange(1, 4)][int]$Scale = 2,
-    [string]$Output = (Join-Path $PSScriptRoot '..\docs\screenshots\01-dashboard-grid.png')
+    [string]$Output = (Join-Path $PSScriptRoot '..\target\dashboard-reference.png')
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

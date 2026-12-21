@@ -1,4 +1,4 @@
-//! Abre a janela principal com conexões fictícias para gerar as imagens do README.
+//! Abre a janela principal com conexões fictícias para capturar a tela de referência do README.
 //!
 //! Não use diretamente: execute `scripts/generate-screenshots.ps1`.
 //! Os dados ficam em uma pasta temporária e nenhuma conexão de rede é feita.
@@ -57,8 +57,8 @@ fn multimon() -> Value {
 const DEMO: &[Demo] = &[
     Demo { name: "INFRA-DC01-AD", group: "Infraestrutura", host: "192.168.10.10", domain: Some("CORP"), username: "admin_infra", tags: &["ad"], favorite: true, last_connected_at: Some(1_790_000_000_000), latency_ms: Some(4), extra: admin },
     Demo { name: "PRD-APP-SERVER-01", group: "Produção", host: "10.0.1.15", domain: Some("CORP"), username: "administrator", tags: &["web"], favorite: true, last_connected_at: Some(1_790_007_200_000), latency_ms: Some(9), extra: multimon },
-    Demo { name: "PRD-SQL-NODE1", group: "Produção", host: "10.0.1.40", domain: Some("CORP"), username: "dba_admin", tags: &["sql"], favorite: true, last_connected_at: Some(1_789_930_000_000), latency_ms: Some(6), extra: admin },
-    Demo { name: "DEV-BUILD-WIN11", group: "Desenvolvimento", host: "192.168.30.50", domain: None, username: "developer", tags: &["build"], favorite: false, last_connected_at: Some(1_789_990_000_000), latency_ms: Some(15), extra: multimon },
+    Demo { name: "PRD-SQL-NODE1", group: "Produção", host: "10.0.1.40", domain: Some("CORP"), username: "dba_admin", tags: &["ad"], favorite: true, last_connected_at: Some(1_789_930_000_000), latency_ms: Some(6), extra: admin },
+    Demo { name: "DEV-BUILD-WIN11", group: "Desenvolvimento", host: "192.168.30.50", domain: None, username: "developer", tags: &["web"], favorite: false, last_connected_at: Some(1_789_990_000_000), latency_ms: Some(15), extra: multimon },
     Demo { name: "HML-ERP-01", group: "Homologação", host: "172.16.2.100", domain: None, username: "erp_operador", tags: &["web"], favorite: false, last_connected_at: Some(1_789_920_000_000), latency_ms: Some(24), extra: drives },
     Demo { name: "HML-QA-WORKBENCH", group: "Homologação", host: "172.16.2.110", domain: None, username: "tester01", tags: &[], favorite: false, last_connected_at: None, latency_ms: None, extra: no_extra },
 ];
