@@ -152,12 +152,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Abre o PR da nova versão em microsoft/winget-pkgs a partir do fork do dono.
+  # Desativado até o pacote ser aceito (microsoft/winget-pkgs#499274). Para ativar, criar a
+  # variável de repositório WINGET_ENABLED=true.
   # Requer o secret WINGET_TOKEN (PAT classic com escopo public_repo).
   # Só usa o setup com versão no nome: o de nome fixo muda a cada release e quebraria o hash.
   publish-winget:
     name: Publish to winget
     needs: build-and-release
-    if: ${{ github.event.inputs.prerelease != 'true' }}
+    if: ${{ vars.WINGET_ENABLED == 'true' && github.event.inputs.prerelease != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Submit new version to winget-pkgs
