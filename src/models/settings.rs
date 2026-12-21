@@ -19,6 +19,9 @@ pub struct AppSettings {
     pub start_with_windows: bool,
     #[serde(default = "default_true")]
     pub confirm_before_delete: bool,
+    /// Abre toda nova conexão em aba, ignorando o modo de exibição do perfil.
+    #[serde(default)]
+    pub always_dock_connections: bool,
     #[serde(default = "default_group")]
     pub default_group: String,
     #[serde(default)]
@@ -48,6 +51,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             start_with_windows: false,
             confirm_before_delete: true,
+            always_dock_connections: false,
             default_group: "Geral".to_string(),
             capture_dir: String::new(),
             auto_check_updates: true,

@@ -207,6 +207,43 @@ pub fn render_header(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> An
                             .child(Icon::new(IconName::RefreshCw).size(px(15.))),
                     )
                 })
+                // Modo encaixado global
+                .child({
+                    let docked = app.settings.always_dock_connections;
+                    div()
+                        .id("dock-mode-btn")
+                        .p(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .cursor_pointer()
+                        .when(docked, |s| {
+                            s.bg(theme::color_alpha(theme::BLUE_600, 0.25))
+                                .border_color(rgb(theme::BLUE_500))
+                                .text_color(rgb(theme::BLUE_300))
+                                .hover(|h| h.bg(theme::color_alpha(theme::BLUE_600, 0.4)))
+                        })
+                        .when(!docked, |s| {
+                            s.bg(rgb(theme::BG_SLATE_900))
+                                .border_color(rgb(theme::BORDER_SLATE_800))
+                                .text_color(rgb(theme::TEXT_SLATE_300))
+                                .hover(|h| {
+                                    h.bg(rgb(theme::BG_SLATE_800))
+                                        .text_color(rgb(theme::TEXT_WHITE))
+                                })
+                        })
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(if docked {
+                                "Modo encaixado ativo: toda nova conexão abre em aba"
+                            } else {
+                                "Modo encaixado: abrir toda nova conexão em aba"
+                            })
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_always_dock_connections(cx);
+                        }))
+                        .child(Icon::new(IconName::PanelTop).size(px(15.)))
+                })
                 // View Mode Toggle
                 .child(
                     div()

@@ -26,6 +26,7 @@ pub struct SettingsModalState {
     pub close_to_tray: bool,
     pub start_with_windows: bool,
     pub confirm_before_delete: bool,
+    pub always_dock_connections: bool,
     pub auto_check_updates: bool,
     pub auto_update_enabled: bool,
     pub auto_update_in_background: bool,
@@ -70,6 +71,7 @@ impl SettingsModalState {
             close_to_tray: settings.close_to_tray,
             start_with_windows: settings.start_with_windows,
             confirm_before_delete: settings.confirm_before_delete,
+            always_dock_connections: settings.always_dock_connections,
             auto_check_updates: settings.auto_check_updates,
             auto_update_enabled: settings.auto_update_enabled,
             auto_update_in_background: settings.auto_update_in_background,
@@ -118,6 +120,29 @@ pub fn render_settings_modal(
         .flex()
         .flex_col()
         .gap(px(16.))
+        // Conexões
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(field_label("Conexões"))
+                .child(toggle_card(
+                    "sett-always-dock",
+                    state.always_dock_connections,
+                    false,
+                    "Sempre abrir conexões encaixadas",
+                    "Toda nova conexão abre em aba no app, mesmo que o perfil peça tela cheia ou janela separada",
+                    cx.listener(|this, checked, _, cx| {
+                        if let Some(m) = &mut this.settings_modal {
+                            m.always_dock_connections = *checked;
+                            cx.notify();
+                        }
+                    }),
+                )),
+        )
         // Comportamento e Bandeja
         .child(
             div()

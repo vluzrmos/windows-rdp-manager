@@ -182,17 +182,19 @@ foreach ($item in @(@('cloud-download', 'Backup & Exportar'), @('settings', 'Con
 # Cabeçalho
 Rect 256 40 ($W - 256) 63 0 $titlebar 0.55
 Rect 256 103 ($W - 256) 1 0 $s800 0.85
-Rect 280 50.5 440 42 8 $s900 0.9 $s700 0.65
+Rect 280 50.5 408 42 8 $s900 0.9 $s700 0.65
 Icon 'search' 298.5 71.5 15 $s400
-Label 'Buscar por nome, host, usuário ou grupo (Ctrl+K)...' 324 72 14 $s400
-Rect 670 60.5 39 22 4 $s800 1 $s700
-Label 'Ctrl K' 689.5 71.5 10 $s400 'Normal' 'middle'
-Rect 741.5 60 37 23 11.5 $s900 1 $s800
-Label '#ad' 760 71.5 11 $s400 'SemiBold' 'middle'
-Rect 784.5 60 46 23 11.5 $s900 1 $s800
-Label '#web' 807.5 71.5 11 $s400 'SemiBold' 'middle'
+Label 'Buscar por nome, host, usuário ou grupo...' 324 72 14 $s400
+Rect 638 60.5 39 22 4 $s800 1 $s700
+Label 'Ctrl K' 657.5 71.5 10 $s400 'Normal' 'middle'
+Rect 704.5 60 37 23 11.5 $s900 1 $s800
+Label '#ad' 723 71.5 11 $s400 'SemiBold' 'middle'
+Rect 747.5 60 46 23 11.5 $s900 1 $s800
+Label '#web' 770.5 71.5 11 $s400 'SemiBold' 'middle'
+Rect 809 55 33 33 8 $s900 1 $s800
+Icon 'refresh-cw' 825.5 71.5 15 $s300
 Rect 852 55 33 33 8 $s900 1 $s800
-Icon 'refresh-cw' 868.5 71.5 15 $s300
+Icon 'panel-top' 868.5 71.5 15 $s300
 Rect 895 55 60 33 8 $s900 1 $s800
 Rect 898 58 27 27 6 $s800
 Icon 'layout-grid' 911.5 71.5 15 $blue400

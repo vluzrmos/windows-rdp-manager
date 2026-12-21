@@ -23,6 +23,7 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 - ⚡ **Cliente RDP Embutido em Abas (IronRDP)**:
   - Múltiplas sessões simultâneas em abas dentro do próprio aplicativo, com barra de controles (Smart Sizing, Reconectar, Tela Cheia, Desassociar e Desconectar).
   - **Janelas Desassociadas e Tela Cheia Nativa**: desassocie qualquer sessão para uma janela independente ou abra em tela cheia com barra flutuante arrastável (exibindo status, nome, `host:porta`, Minimizar e controles rápidos).
+  - **Modo encaixado global**: um botão na barra superior (ou em Configurações) faz toda nova conexão abrir em aba, mesmo que o perfil peça tela cheia ou janela separada.
 - ⌨️ **Entrada, Cursor e Área de Transferência Nativos**:
   - Repasse de atalhos do sistema (`Win`, `Alt+Tab`, `Ctrl`, `Alt`) para a sessão remota via hook `WH_KEYBOARD_LL` quando em foco.
   - Cursor remoto nativo (`HCURSOR`) atualizado dinamicamente pelo servidor.

@@ -125,7 +125,7 @@ impl RdpManagerApp {
 
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Buscar por nome, host, usuário ou grupo (Ctrl+K)...")
+                .placeholder("Buscar por nome, host, usuário ou grupo...")
         });
 
         let sub = cx.subscribe(&search_input, |this, state, event: &InputEvent, cx| {
@@ -677,6 +677,11 @@ impl RdpManagerApp {
             return;
         }
 
+        let resolved = mode.resolve(
+            conn.display.screen_mode,
+            self.settings.always_dock_connections,
+        );
+
         // Reutiliza ou foca sessão já existente
         if let Some(existing) = self.sessions.get(id).cloned() {
             if let Some(win_handle) = self.detached_windows.get(id).cloned() {
@@ -700,10 +705,7 @@ impl RdpManagerApp {
                 if matches!(existing.read(cx).status, SessionStatus::Disconnected(_)) {
                     existing.update(cx, |s, cx| s.reconnect(cx));
                 }
-                let wants_fs = mode == AutoConnectMode::Fullscreen
-                    || (mode == AutoConnectMode::ProfileDefault
-                        && conn.display.screen_mode == ScreenMode::Fullscreen);
-                if wants_fs && allow_main_fullscreen {
+                if resolved == AutoConnectMode::Fullscreen && allow_main_fullscreen {
                     self.undock_session_with_fullscreen(id, true, window, cx);
                 }
             }
@@ -711,16 +713,6 @@ impl RdpManagerApp {
             return;
         }
 
-        let resolved = match mode {
-            AutoConnectMode::ProfileDefault => {
-                if conn.display.screen_mode == ScreenMode::Fullscreen {
-                    AutoConnectMode::Fullscreen
-                } else {
-                    AutoConnectMode::Tab
-                }
-            }
-            other => other,
-        };
         let target_mode = if resolved == AutoConnectMode::Fullscreen && !allow_main_fullscreen {
             AutoConnectMode::Tab
         } else {
@@ -1426,6 +1418,29 @@ impl RdpManagerApp {
         .detach();
     }
 
+    pub fn toggle_always_dock_connections(&mut self, cx: &mut Context<Self>) {
+        let mut updated = self.settings.clone();
+        updated.always_dock_connections = !updated.always_dock_connections;
+        match self.storage.save_settings(updated) {
+            Ok(saved) => {
+                self.settings = saved;
+                let message = if self.settings.always_dock_connections {
+                    "Modo encaixado ativado: novas conexões abrem em aba"
+                } else {
+                    "Modo encaixado desativado: vale a configuração de cada perfil"
+                };
+                self.show_toast(message, ToastKind::Success, cx);
+            }
+            Err(err) => {
+                self.show_toast(
+                    format!("Erro ao salvar configurações: {err}"),
+                    ToastKind::Error,
+                    cx,
+                );
+            }
+        }
+    }
+
     pub fn submit_save_settings(&mut self, cx: &mut Context<Self>) {
         let Some(modal) = &self.settings_modal else {
             return;
@@ -1448,6 +1463,7 @@ impl RdpManagerApp {
         let prev_autostart = self.settings.start_with_windows;
         updated.start_with_windows = modal.start_with_windows;
         updated.confirm_before_delete = modal.confirm_before_delete;
+        updated.always_dock_connections = modal.always_dock_connections;
         updated.auto_check_updates = modal.auto_check_updates;
         updated.auto_update_enabled = modal.auto_update_enabled;
         updated.auto_update_in_background = if modal.auto_update_enabled {

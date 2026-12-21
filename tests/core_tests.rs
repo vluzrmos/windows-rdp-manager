@@ -941,3 +941,34 @@ fn dev_build_never_uses_installed_app_identity() {
     assert!(pipe.contains(".dev."));
     assert_ne!(autostart, "Windows RDP Manager");
 }
+
+#[test]
+fn always_dock_overrides_profile_and_auto_connect_modes() {
+    use AutoConnectMode::*;
+    let modes = [ProfileDefault, Tab, Fullscreen, Detached];
+    let screens = [ScreenMode::Fullscreen, ScreenMode::Custom, ScreenMode::Windowed];
+    for mode in modes {
+        for screen in screens {
+            assert_eq!(mode.resolve(screen, true), Tab);
+        }
+    }
+
+    // Desligada, vale o modo pedido e, no padrão, o que o perfil define.
+    assert_eq!(ProfileDefault.resolve(ScreenMode::Fullscreen, false), Fullscreen);
+    assert_eq!(ProfileDefault.resolve(ScreenMode::Custom, false), Tab);
+    assert_eq!(ProfileDefault.resolve(ScreenMode::Windowed, false), Tab);
+    assert_eq!(Tab.resolve(ScreenMode::Fullscreen, false), Tab);
+    assert_eq!(Fullscreen.resolve(ScreenMode::Windowed, false), Fullscreen);
+    assert_eq!(Detached.resolve(ScreenMode::Fullscreen, false), Detached);
+}
+
+#[test]
+fn always_dock_setting_defaults_off_and_round_trips() {
+    assert!(!AppSettings::default().always_dock_connections);
+    let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+    assert!(!legacy.always_dock_connections);
+
+    let on = AppSettings { always_dock_connections: true, ..AppSettings::default() };
+    let json = serde_json::to_string(&on).unwrap();
+    assert!(serde_json::from_str::<AppSettings>(&json).unwrap().always_dock_connections);
+}

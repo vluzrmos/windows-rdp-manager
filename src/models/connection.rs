@@ -21,6 +21,18 @@ pub enum AutoConnectMode {
     Detached,
 }
 
+impl AutoConnectMode {
+    /// Decide onde a conexão abre. `always_dock` (opção global) prevalece sobre o modo pedido e o perfil.
+    pub fn resolve(self, screen_mode: ScreenMode, always_dock: bool) -> Self {
+        match self {
+            _ if always_dock => Self::Tab,
+            Self::ProfileDefault if screen_mode == ScreenMode::Fullscreen => Self::Fullscreen,
+            Self::ProfileDefault => Self::Tab,
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ScalingMode {
