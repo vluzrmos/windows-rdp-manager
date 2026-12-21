@@ -8,26 +8,21 @@ use gpui_kit::{
 };
 
 use crate::platform::AppEvent;
-use crate::services::ironrdp_session::SessionStatus;
 use crate::ui::app::{ActiveTab, RdpManagerApp};
+use crate::ui::rdp_session::status_badge_info;
 use crate::ui::theme;
 
-pub fn render_tab_bar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyElement {
+/// Aba "Conexões" e abas das sessões encaixadas, exibidas dentro da barra de título.
+pub fn render_tabs(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyElement {
     let is_connections_active = matches!(app.active_tab, ActiveTab::Connections);
 
     div()
-        .h(px(38.))
-        .w_full()
-        .px(px(10.))
-        .flex_shrink_0()
-        .bg(rgb(theme::BG_TITLEBAR))
-        .border_b_1()
-        .border_color(rgb(theme::BORDER_SLATE_800))
+        .h_full()
+        .min_w_0()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(6.))
-        .overflow_hidden()
         .child(
             div()
                 .id("tab-connections")
@@ -83,127 +78,162 @@ pub fn render_tab_bar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> A
                 )
                 .child("Conexões"),
         )
-        .children(app.docked_tabs.iter().filter_map(|id| {
-            let entity = app.sessions.get(id)?;
-            let session = entity.read(cx);
-            let is_active = matches!(&app.active_tab, ActiveTab::Session(active_id) if active_id == id);
-            let dot_color = match &session.status {
-                SessionStatus::Connecting => theme::AMBER_400,
-                SessionStatus::Connected => theme::EMERALD_400,
-                SessionStatus::Disconnected(_) => theme::ROSE_400,
-            };
-            let tab_id = id.clone();
-            let click_id = id.clone();
-            let undock_id = id.clone();
-            let close_id = id.clone();
-            let tx_undock = app.app_tx.clone();
-            let tx_close = app.app_tx.clone();
+        .child(
+            div()
+                .id("session-tabs")
+                .h_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .overflow_x_scroll()
+                .track_scroll(&app.tab_scroll)
+                .children(app.docked_tabs.iter().filter_map(|id| {
+                    let entity = app.sessions.get(id)?;
+                    let session = entity.read(cx);
+                    let is_active = matches!(&app.active_tab, ActiveTab::Session(active_id) if active_id == id);
+                    let (dot_color, status_label) = status_badge_info(&session.status, session.frame_size);
+                    let details = SharedString::from(format!(
+                        "{} • {}:{} • {}",
+                        session.conn.name, session.conn.host, session.conn.port, status_label
+                    ));
+                    let group = SharedString::from(format!("rdp-tab-group-{id}"));
+                    let tab_id = id.clone();
+                    let click_id = id.clone();
+                    let undock_id = id.clone();
+                    let close_id = id.clone();
+                    let tx_undock = app.app_tx.clone();
+                    let tx_close = app.app_tx.clone();
 
-            Some(
-                div()
-                    .id(SharedString::from(format!("rdp-tab-{tab_id}")))
-                    .h(px(28.))
-                    .max_w(px(230.))
-                    .pl(px(10.))
-                    .pr(px(6.))
-                    .rounded(px(6.))
-                    .bg(if is_active {
-                        rgb(theme::BG_SLATE_800).into()
-                    } else {
-                        theme::color_alpha(theme::BG_SLATE_800, 0.25)
-                    })
-                    .hover(|s| {
-                        s.bg(if is_active {
-                            rgb(theme::BG_SLATE_800).into()
-                        } else {
-                            theme::color_alpha(theme::BG_SLATE_800, 0.55)
+                    // Só a aba ativa reserva espaço para os botões; nas demais eles surgem sobre o nome ao
+                    // passar o mouse, para o nome continuar legível com muitas abas abertas.
+                    let actions = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(2.))
+                        .flex_shrink_0()
+                        .when(!is_active, |el| {
+                            el.absolute()
+                                .right(px(4.))
+                                .top(px(4.))
+                                .rounded(px(4.))
+                                .bg(rgb(theme::BG_SLATE_800))
+                                .invisible()
+                                .group_hover(group.clone(), |s| s.visible())
                         })
-                    })
-                    .border_1()
-                    .border_color(if is_active {
-                        rgb(theme::BLUE_500)
-                    } else {
-                        rgb(theme::BORDER_SLATE_800)
-                    })
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_tab(ActiveTab::Session(click_id.clone()), window, cx);
-                    }))
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)).flex_shrink_0())
-                    .child(
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("tab-undock-{tab_id}")))
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(rgb(theme::BG_SLATE_700)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Abrir em janela separada").build(window, cx)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, _, _| {
+                                    let _ = tx_undock.try_send(AppEvent::UndockSession(undock_id.clone()));
+                                })
+                                .child(
+                                    Icon::new(IconName::ExternalLink)
+                                        .size(px(11.))
+                                        .text_color(rgb(theme::TEXT_SLATE_400)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("tab-close-{tab_id}")))
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(theme::color_alpha(theme::ROSE_600, 0.3)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Desconectar e fechar aba").build(window, cx)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, _, _| {
+                                    let _ = tx_close.try_send(AppEvent::CloseSession(close_id.clone()));
+                                })
+                                .child(
+                                    Icon::new(IconName::X)
+                                        .size(px(11.))
+                                        .text_color(rgb(theme::TEXT_SLATE_400)),
+                                ),
+                        );
+
+                    Some(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .font_weight(if is_active {
-                                gpui_kit::FontWeight::SEMIBOLD
+                            .id(SharedString::from(format!("rdp-tab-{tab_id}")))
+                            .group(group)
+                            .relative()
+                            .h(px(28.))
+                            .min_w(px(if is_active { 130. } else { 72. }))
+                            .max_w(px(230.))
+                            .pl(px(10.))
+                            .pr(px(if is_active { 6. } else { 10. }))
+                            .rounded(px(6.))
+                            .bg(if is_active {
+                                rgb(theme::BG_SLATE_800).into()
                             } else {
-                                gpui_kit::FontWeight::MEDIUM
+                                theme::color_alpha(theme::BG_SLATE_800, 0.25)
                             })
-                            .text_color(if is_active {
-                                rgb(theme::TEXT_WHITE)
+                            .hover(|s| {
+                                s.bg(if is_active {
+                                    rgb(theme::BG_SLATE_800).into()
+                                } else {
+                                    theme::color_alpha(theme::BG_SLATE_800, 0.55)
+                                })
+                            })
+                            .border_1()
+                            .border_color(if is_active {
+                                rgb(theme::BLUE_500)
                             } else {
-                                rgb(theme::TEXT_SLATE_300)
+                                rgb(theme::BORDER_SLATE_800)
                             })
-                            .truncate()
-                            .child(session.conn.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tab-undock-{tab_id}")))
-                            .size(px(18.))
-                            .rounded(px(4.))
-                            .hover(|s| s.bg(rgb(theme::BG_SLATE_700)))
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Abrir em janela separada").build(window, cx)
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, _, _| {
-                                let _ = tx_undock.try_send(AppEvent::UndockSession(undock_id.clone()));
-                            })
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_tab(ActiveTab::Session(click_id.clone()), window, cx);
+                            }))
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)).flex_shrink_0())
                             .child(
-                                Icon::new(IconName::ExternalLink)
-                                    .size(px(11.))
-                                    .text_color(rgb(theme::TEXT_SLATE_400)),
-                            ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .font_weight(if is_active {
+                                        gpui_kit::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui_kit::FontWeight::MEDIUM
+                                    })
+                                    .text_color(if is_active {
+                                        rgb(theme::TEXT_WHITE)
+                                    } else {
+                                        rgb(theme::TEXT_SLATE_300)
+                                    })
+                                    .truncate()
+                                    .child(session.conn.name.clone()),
+                            )
+                            .child(actions),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tab-close-{tab_id}")))
-                            .size(px(18.))
-                            .rounded(px(4.))
-                            .hover(|s| s.bg(theme::color_alpha(theme::ROSE_600, 0.3)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Desconectar e fechar aba").build(window, cx)
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, _, _| {
-                                let _ = tx_close.try_send(AppEvent::CloseSession(close_id.clone()));
-                            })
-                            .child(
-                                Icon::new(IconName::X)
-                                    .size(px(11.))
-                                    .text_color(rgb(theme::TEXT_SLATE_400)),
-                            ),
-                    )
-                    .when(false, |el| el),
-            )
-        }))
+                })),
+        )
         .into_any_element()
 }

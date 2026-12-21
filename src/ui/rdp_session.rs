@@ -1032,179 +1032,115 @@ impl RdpSession {
         cx.stop_propagation();
     }
 
-    fn render_docked_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Botões da sessão encaixada, exibidos na barra de título do app.
+    /// Desacoplar e fechar ficam na própria aba.
+    pub fn render_docked_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let conn_id = self.conn.id.clone();
-        let (dot_color, status_label) = status_badge_info(&self.status, self.frame_size);
         let is_disconnected = matches!(self.status, SessionStatus::Disconnected(_));
         let scaling_mode = self.scaling_mode;
         let is_recording = self.is_recording();
 
         div()
-            .h(px(36.))
-            .w_full()
-            .px(px(12.))
-            .flex_shrink_0()
-            .bg(rgb(theme::BG_SLATE_900))
-            .border_b_1()
-            .border_color(rgb(theme::BORDER_SLATE_800))
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(dot_color)).flex_shrink_0())
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT_SLATE_100))
-                            .truncate()
-                            .child(self.conn.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme::TEXT_SLATE_400))
-                            .truncate()
-                            .child(format!("{}:{} • {}", self.conn.host, self.conn.port, status_label)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .flex_shrink_0()
-                    .child(capture_menu_button(
-                        SharedString::from(format!("screenshot-{conn_id}")),
-                        IconName::Camera,
-                        "Capturar tela (PNG + área de transferência)",
-                        if self.open_menu == Some(SessionMenuKind::Screenshot) {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
-                        self.open_menu == Some(SessionMenuKind::Screenshot),
-                        "Tela inteira",
-                        "Selecionar área...",
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_menu(SessionMenuKind::Screenshot, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.take_screenshot_with_region(None, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.begin_region_selection(CaptureActionKind::Screenshot, cx);
-                        }),
-                    ))
-                    .child(capture_menu_button(
-                        SharedString::from(format!("record-{conn_id}")),
-                        if is_recording {
-                            IconName::CircleStop
-                        } else {
-                            IconName::Video
-                        },
-                        if is_recording {
-                            "Parar gravação"
-                        } else {
-                            "Gravar vídeo"
-                        },
-                        if is_recording {
-                            ToolbarButtonTone::Recording
-                        } else if self.open_menu == Some(SessionMenuKind::Record) {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
-                        !is_recording && self.open_menu == Some(SessionMenuKind::Record),
-                        "Gravar tela inteira",
-                        "Gravar área selecionada...",
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_menu(SessionMenuKind::Record, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.start_recording_with_region(None, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.begin_region_selection(CaptureActionKind::Record, cx);
-                        }),
-                    ))
-                    .child(scaling_menu_button(
-                        SharedString::from(format!("scaling-{conn_id}")),
-                        scaling_mode,
-                        self.open_menu == Some(SessionMenuKind::Scaling),
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_menu(SessionMenuKind::Scaling, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.set_scaling_mode(ScalingMode::RealScale, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.set_scaling_mode(ScalingMode::FitWindow, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.set_scaling_mode(ScalingMode::AutoResize, cx);
-                        }),
-                    ))
-                    .when(is_disconnected, |el| {
-                        el.child(toolbar_icon_button(
-                            SharedString::from(format!("reconnect-{conn_id}")),
-                            IconName::RefreshCw,
-                            "Reconectar",
-                            ToolbarButtonTone::Normal,
-                            cx.listener(|this, _, _, cx| {
-                                this.reconnect(cx);
-                            }),
-                        ))
-                    })
-                    .child({
-                        let id = conn_id.clone();
-                        let tx = self.app_tx.clone();
-                        toolbar_icon_button(
-                            SharedString::from(format!("fullscreen-{conn_id}")),
-                            IconName::Maximize2,
-                            "Tela cheia",
-                            ToolbarButtonTone::Normal,
-                            move |_, _, _| {
-                                let _ = tx.try_send(AppEvent::ToggleSessionFullscreen(id.clone()));
-                            },
-                        )
-                    })
-                    .child({
-                        let id = conn_id.clone();
-                        let tx = self.app_tx.clone();
-                        toolbar_icon_button(
-                            SharedString::from(format!("undock-{conn_id}")),
-                            IconName::ExternalLink,
-                            "Abrir em janela separada",
-                            ToolbarButtonTone::Normal,
-                            move |_, _, _| {
-                                let _ = tx.try_send(AppEvent::UndockSession(id.clone()));
-                            },
-                        )
-                    })
-                    .child({
-                        let id = conn_id;
-                        let tx = self.app_tx.clone();
-                        toolbar_icon_button(
-                            SharedString::from(format!("close-session-{id}")),
-                            IconName::X,
-                            "Desconectar e fechar aba",
-                            ToolbarButtonTone::Danger,
-                            move |_, _, _| {
-                                let _ = tx.try_send(AppEvent::CloseSession(id.clone()));
-                            },
-                        )
+            .gap(px(4.))
+            .flex_shrink_0()
+            .child(capture_menu_button(
+                SharedString::from(format!("screenshot-{conn_id}")),
+                IconName::Camera,
+                "Capturar tela (PNG + área de transferência)",
+                if self.open_menu == Some(SessionMenuKind::Screenshot) {
+                    ToolbarButtonTone::Active
+                } else {
+                    ToolbarButtonTone::Normal
+                },
+                self.open_menu == Some(SessionMenuKind::Screenshot),
+                "Tela inteira",
+                "Selecionar área...",
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_menu(SessionMenuKind::Screenshot, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.take_screenshot_with_region(None, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.begin_region_selection(CaptureActionKind::Screenshot, cx);
+                }),
+            ))
+            .child(capture_menu_button(
+                SharedString::from(format!("record-{conn_id}")),
+                if is_recording {
+                    IconName::CircleStop
+                } else {
+                    IconName::Video
+                },
+                if is_recording {
+                    "Parar gravação"
+                } else {
+                    "Gravar vídeo"
+                },
+                if is_recording {
+                    ToolbarButtonTone::Recording
+                } else if self.open_menu == Some(SessionMenuKind::Record) {
+                    ToolbarButtonTone::Active
+                } else {
+                    ToolbarButtonTone::Normal
+                },
+                !is_recording && self.open_menu == Some(SessionMenuKind::Record),
+                "Gravar tela inteira",
+                "Gravar área selecionada...",
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_menu(SessionMenuKind::Record, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.start_recording_with_region(None, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.begin_region_selection(CaptureActionKind::Record, cx);
+                }),
+            ))
+            .child(scaling_menu_button(
+                SharedString::from(format!("scaling-{conn_id}")),
+                scaling_mode,
+                self.open_menu == Some(SessionMenuKind::Scaling),
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_menu(SessionMenuKind::Scaling, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_scaling_mode(ScalingMode::RealScale, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_scaling_mode(ScalingMode::FitWindow, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_scaling_mode(ScalingMode::AutoResize, cx);
+                }),
+            ))
+            .when(is_disconnected, |el| {
+                el.child(toolbar_icon_button(
+                    SharedString::from(format!("reconnect-{conn_id}")),
+                    IconName::RefreshCw,
+                    "Reconectar",
+                    ToolbarButtonTone::Normal,
+                    cx.listener(|this, _, _, cx| {
+                        this.reconnect(cx);
                     }),
-            )
+                ))
+            })
+            .child({
+                let id = conn_id.clone();
+                let tx = self.app_tx.clone();
+                toolbar_icon_button(
+                    SharedString::from(format!("fullscreen-{conn_id}")),
+                    IconName::Maximize2,
+                    "Tela cheia",
+                    ToolbarButtonTone::Normal,
+                    move |_, _, _| {
+                        let _ = tx.try_send(AppEvent::ToggleSessionFullscreen(id.clone()));
+                    },
+                )
+            })
             .into_any_element()
     }
 
@@ -1510,7 +1446,6 @@ impl RdpSession {
         let status = self.status.clone();
         let current_frame = self.current_frame.clone();
         let is_fullscreen = self.is_fullscreen;
-        let show_docked_toolbar = !self.is_detached && !is_fullscreen;
         let (fw_u32, fh_u32) = self.frame_size;
         let fw = fw_u32 as f32;
         let fh = fh_u32 as f32;
@@ -1551,7 +1486,6 @@ impl RdpSession {
             .flex()
             .flex_col()
             .bg(rgb(theme::BG_SLATE_950))
-            .when(show_docked_toolbar, |el| el.child(self.render_docked_toolbar(cx)))
             .child(
                 div()
                     .relative()
@@ -2114,7 +2048,7 @@ fn is_modifier_key_name(key_lower: &str) -> bool {
     )
 }
 
-fn status_badge_info(status: &SessionStatus, frame_size: (u32, u32)) -> (u32, String) {
+pub(crate) fn status_badge_info(status: &SessionStatus, frame_size: (u32, u32)) -> (u32, String) {
     match status {
         SessionStatus::Connecting => (theme::AMBER_400, "Conectando...".to_string()),
         SessionStatus::Connected => {
@@ -2575,7 +2509,7 @@ mod tests {
         let session = cx.update(|cx| make_session(cx, ScalingMode::FitWindow, false, 1920, 1080));
         let (_view, cx) = cx.add_window_view(|_, _| TestHost {
             session: session.clone(),
-            top_bar_height: 70.0, // app titlebar + tab bar; docked toolbar adds 36px -> y=106
+            top_bar_height: 40.0, // app titlebar with embedded tabs
         });
 
         draw_frame(cx);
@@ -2586,7 +2520,7 @@ mod tests {
             let cb = s.canvas_bounds.get();
             let painted = s.painted_image_bounds.get();
 
-            // img element must NOT expand to 1080px tall inside the 974px viewport
+            // img element must NOT expand to 1080px tall inside the 1040px viewport
             assert_eq!(img_bounds, cb);
             assert!(f32::from(painted.size.height) <= f32::from(cb.size.height) + 0.5);
 
@@ -2663,7 +2597,7 @@ mod tests {
         let session = cx.update(|cx| make_session(cx, ScalingMode::AutoResize, false, 1920, 1080));
         let (_view, cx) = cx.add_window_view(|_, _| TestHost {
             session: session.clone(),
-            top_bar_height: 70.0, // viewport will be 1920x974 starting at y=106
+            top_bar_height: 40.0, // viewport will be 1920x1040 starting at y=40
         });
 
         // Before server responds with resized frame: fallback Contain keeps clicks aligned
@@ -2680,14 +2614,14 @@ mod tests {
             assert!((center.1 as i32 - 540).abs() <= 1);
         });
 
-        // Simulate server sending the dynamically resized 1920x974 desktop frame
+        // Simulate server sending the dynamically resized 1920x1040 desktop frame
         cx.update(|_, cx| {
             session.update(cx, |s, cx| {
-                let rgba = RgbaImage::new(1920, 974);
+                let rgba = RgbaImage::new(1920, 1040);
                 s.current_frame = Some(Arc::new(RenderImage::new(smallvec::smallvec![
                     ImageFrame::new(rgba)
                 ])));
-                s.frame_size = (1920, 974);
+                s.frame_size = (1920, 1040);
                 cx.notify();
             });
         });
@@ -2700,9 +2634,9 @@ mod tests {
             let painted = s.painted_image_bounds.get();
             assert_eq!(img_after, cb);
             assert_eq!(painted, cb);
-            assert_eq!(s.map_to_remote(point(px(0.0), px(106.0))), Some((0, 0)));
-            assert_eq!(s.map_to_remote(point(px(500.0), px(406.0))), Some((500, 300)));
-            assert_eq!(s.map_to_remote(point(px(1920.0), px(1080.0))), Some((1919, 973)));
+            assert_eq!(s.map_to_remote(point(px(0.0), px(40.0))), Some((0, 0)));
+            assert_eq!(s.map_to_remote(point(px(500.0), px(340.0))), Some((500, 300)));
+            assert_eq!(s.map_to_remote(point(px(1920.0), px(1080.0))), Some((1919, 1039)));
         });
     }
 

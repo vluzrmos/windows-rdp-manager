@@ -11,8 +11,12 @@ use gpui_kit::{
 
 use crate::platform::window_control;
 use crate::services::updater::UpdateStatus;
-use crate::ui::app::RdpManagerApp;
+use crate::ui::app::{ActiveTab, RdpManagerApp};
+use crate::ui::tab_bar::render_tabs;
 use crate::ui::theme;
+
+/// Altura da única faixa acima da sessão encaixada.
+pub const TITLE_BAR_HEIGHT: f32 = 40.;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
@@ -76,66 +80,100 @@ pub fn render_title_bar(
         _ => None,
     };
 
-    div()
-        .h(px(40.))
-        .w_full()
+    let has_docked_tabs = !app.docked_tabs.is_empty();
+    let session_tools = match &app.active_tab {
+        ActiveTab::Session(id) => app
+            .sessions
+            .get(id)
+            .cloned()
+            .map(|session| session.update(cx, |s, cx| s.render_docked_tools(cx))),
+        ActiveTab::Connections => None,
+    };
+
+    // A área de arraste não pode envolver as abas: o Windows trataria o clique nelas como
+    // clique na barra de título.
+    let drag_region = div()
+        .id("titlebar-drag-region")
+        .h_full()
+        .pl(px(12.))
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
+        .gap(px(10.))
+        .flex_shrink_0()
+        .window_control_area(WindowControlArea::Drag)
+        .child(
+            img(app_icon_image())
+                .w(px(20.))
+                .h(px(20.))
+                .rounded(px(4.)),
+        );
+
+    div()
+        .h(px(TITLE_BAR_HEIGHT))
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
         .bg(theme::color_alpha(theme::BG_TITLEBAR, 0.95))
         .border_b_1()
         .border_color(rgb(theme::BORDER_SLATE_800))
-        .pl(px(12.))
-        .child(
-            div()
-                .id("titlebar-drag-region")
-                .flex_1()
-                .h_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .window_control_area(WindowControlArea::Drag)
-                .child(
-                    img(app_icon_image())
-                        .w(px(20.))
-                        .h(px(20.))
-                        .rounded(px(4.)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme::TEXT_SLATE_200))
-                        .child("Windows RDP Manager"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(theme::color_alpha(theme::BLUE_950, 0.65))
-                        .border_1()
-                        .border_color(theme::color_alpha(theme::BLUE_900, 0.5))
-                        .text_color(rgb(theme::BLUE_400))
-                        .text_size(px(10.))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .map(|el| {
+            if has_docked_tabs {
+                el.child(drag_region.pr(px(10.)))
+                    .child(render_tabs(app, cx))
+                    .child(
+                        div()
+                            .id("titlebar-drag-spacer")
+                            .flex_1()
+                            .min_w(px(40.))
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+            } else {
+                el.child(
+                    drag_region
+                        .flex_1()
                         .child(
-                            Icon::new(IconName::ShieldCheck)
-                                .size(px(12.))
-                                .text_color(rgb(theme::BLUE_400)),
+                            div()
+                                .text_xs()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::TEXT_SLATE_200))
+                                .child("Windows RDP Manager"),
                         )
-                        .child("DPAPI Protegido"),
-                ),
-        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(theme::color_alpha(theme::BLUE_950, 0.65))
+                                .border_1()
+                                .border_color(theme::color_alpha(theme::BLUE_900, 0.5))
+                                .text_color(rgb(theme::BLUE_400))
+                                .text_size(px(10.))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(
+                                    Icon::new(IconName::ShieldCheck)
+                                        .size(px(12.))
+                                        .text_color(rgb(theme::BLUE_400)),
+                                )
+                                .child("DPAPI Protegido"),
+                        ),
+                )
+            }
+        })
         .when_some(update_pill, |el, pill| el.child(pill))
+        .when_some(session_tools, |el, tools| {
+            el.child(div().flex_shrink_0().mr(px(8.)).child(tools))
+        })
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -224,6 +262,7 @@ fn render_update_pill(
 ) -> AnyElement {
     div()
         .id("titlebar-update-pill")
+        .flex_shrink_0()
         .mr(px(8.))
         .px(px(8.))
         .py(px(3.))

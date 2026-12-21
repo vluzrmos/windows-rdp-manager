@@ -9,7 +9,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
+    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
     Window, WindowBounds, WindowHandle, WindowOptions, div, px, rgb, size,
 };
 
@@ -32,7 +32,6 @@ use crate::ui::connection_list::render_connection_list;
 use crate::ui::detached_window::{DetachedSessionWindow, session_window_title};
 use crate::ui::header::render_header;
 use crate::ui::rdp_session::RdpSession;
-use crate::ui::tab_bar::render_tab_bar;
 use crate::ui::modals::about_modal::render_about_modal;
 use crate::ui::modals::connection_modal::{ConnectionModalState, render_connection_modal};
 use crate::ui::modals::delete_confirm_modal::render_delete_confirm_modal;
@@ -44,7 +43,7 @@ use crate::ui::modals::settings_modal::{SettingsModalState, render_settings_moda
 use crate::ui::modals::update_modal::render_update_modal;
 use crate::ui::sidebar::render_sidebar;
 use crate::ui::theme;
-use crate::ui::title_bar::render_title_bar;
+use crate::ui::title_bar::{TITLE_BAR_HEIGHT, render_title_bar};
 use crate::ui::toast::{ToastKind, ToastMessage, render_toast};
 
 pub const GROUP_ALL: &str = "ALL";
@@ -80,6 +79,7 @@ pub struct RdpManagerApp {
     pub active_tab: ActiveTab,
     pub sessions: HashMap<String, Entity<RdpSession>>,
     pub docked_tabs: Vec<String>,
+    pub tab_scroll: ScrollHandle,
     pub detached_windows: HashMap<String, WindowHandle<DetachedSessionWindow>>,
     pub connecting_ids: HashSet<String>,
 
@@ -155,6 +155,7 @@ impl RdpManagerApp {
             active_tab: ActiveTab::Connections,
             sessions: HashMap::new(),
             docked_tabs: Vec::new(),
+            tab_scroll: ScrollHandle::new(),
             detached_windows: HashMap::new(),
             connecting_ids: HashSet::new(),
             ping_results: HashMap::new(),
@@ -585,6 +586,9 @@ impl RdpManagerApp {
     pub fn select_tab(&mut self, tab: ActiveTab, window: &mut Window, cx: &mut Context<Self>) {
         self.active_tab = tab.clone();
         if let ActiveTab::Session(id) = &tab {
+            if let Some(index) = self.docked_tabs.iter().position(|t| t == id) {
+                self.tab_scroll.scroll_to_item(index);
+            }
             if let Some(session) = self.sessions.get(id) {
                 let focus = session.read(cx).focus_handle.clone();
                 window.focus(&focus, cx);
@@ -762,7 +766,7 @@ impl RdpManagerApp {
                 }
                 let vp = window.viewport_size();
                 let vw = (f32::from(vp.width) - 24.0).max(800.0).min(u16::MAX as f32) as u16;
-                let vh = (f32::from(vp.height) - 115.0).max(500.0).min(u16::MAX as f32) as u16;
+                let vh = (f32::from(vp.height) - TITLE_BAR_HEIGHT).max(500.0).min(u16::MAX as f32) as u16;
                 (vw, vh)
             }
         };
@@ -1554,8 +1558,6 @@ impl Render for RdpManagerApp {
             render_connection_list(self, &filtered, cx)
         };
 
-        let has_docked_tabs = !self.docked_tabs.is_empty();
-
         div()
             .id("rdp-manager-root")
             .track_focus(&self.focus_handle)
@@ -1595,7 +1597,6 @@ impl Render for RdpManagerApp {
                 }
             }))
             .child(render_title_bar(self, window, cx))
-            .when(has_docked_tabs, |el| el.child(render_tab_bar(self, cx)))
             .child(match active_session_view {
                 Some(session_el) => div()
                     .flex()
