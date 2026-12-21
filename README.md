@@ -67,6 +67,8 @@ cargo build --release
 O executável único gerado fica em:
 - `target/release/windows-rdp-manager.exe`
 
+As releases publicadas no GitHub Actions incluem o instalador/atualizador one-click (`-setup.exe`, Inno Setup em `build/installer.iss`, que atualiza versões instaladas no sistema e migra instalações antigas da v1) e o executável portátil único (`.exe`, sem necessidade de instalação ou extração).
+
 ### Imagem de apresentação
 
 ```powershell
