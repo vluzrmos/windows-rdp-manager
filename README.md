@@ -67,6 +67,15 @@ cargo build --release
 O executável único gerado fica em:
 - `target/release/windows-rdp-manager.exe`
 
+### Imagem de apresentação
+
+```powershell
+# Recria docs/screenshots/01-dashboard-grid.png em 2560x1440 (requer PowerShell 7)
+pwsh scripts/generate-screenshots.ps1
+```
+
+O script abre o app real com conexões fictícias, definidas em `examples/screenshot.rs`, em uma pasta temporária: não usa os dados nem a instância do aplicativo instalado. A nitidez não depende do monitor; use `-Width`, `-Height` e `-Scale` para mudar o tamanho.
+
 As releases publicadas no GitHub Actions incluem o instalador/atualizador one-click (`-setup.exe`, Inno Setup em `build/installer.iss`, que atualiza versões instaladas no sistema e migra instalações antigas da v1) e o executável portátil único (`.exe`, sem necessidade de instalação ou extração).
 
 ---
