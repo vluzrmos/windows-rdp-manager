@@ -14,14 +14,9 @@ use windows::Win32::System::Pipes::{
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::core::w;
 
+use crate::platform::app_identity::{MUTEX_NAME, PIPE_NAME};
 use crate::platform::{AppEvent, NavigateTarget};
-
-const MUTEX_NAME: windows::core::PCWSTR =
-    w!(r"Local\br.com.vluzrmos.windowsrdpmanager.single_instance");
-const PIPE_NAME: windows::core::PCWSTR =
-    w!(r"\\.\pipe\br.com.vluzrmos.windowsrdpmanager.ipc");
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CliArgs {

@@ -920,3 +920,23 @@ fn tls_client_config_builder_does_not_panic_with_multiple_providers() {
     assert!(rustls::crypto::CryptoProvider::get_default().is_some());
     let _ = rustls::ClientConfig::builder();
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn dev_build_never_uses_installed_app_identity() {
+    use windows_rdp_manager::platform::app_identity;
+
+    let storage = StorageService::default_user_data();
+    assert!(storage.data_dir().ends_with("windows-rdp-manager-dev"));
+    assert_ne!(app_identity::APP_USER_MODEL_ID, "br.com.vluzrmos.windowsrdpmanager");
+    let (mutex, pipe, autostart) = unsafe {
+        (
+            app_identity::MUTEX_NAME.to_string().unwrap(),
+            app_identity::PIPE_NAME.to_string().unwrap(),
+            app_identity::AUTOSTART_VALUE_NAME.to_string().unwrap(),
+        )
+    };
+    assert!(mutex.contains(".dev."));
+    assert!(pipe.contains(".dev."));
+    assert_ne!(autostart, "Windows RDP Manager");
+}

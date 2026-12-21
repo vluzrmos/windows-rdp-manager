@@ -35,7 +35,7 @@ impl TrayController {
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Windows RDP Manager")
+            .with_tooltip(crate::platform::app_identity::APP_NAME)
             .with_icon(icon)
             .build()
             .context("Falha ao criar ícone da bandeja do sistema")?;

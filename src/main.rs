@@ -7,6 +7,7 @@ use gpui_kit::{
     AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
+use windows_rdp_manager::platform::app_identity::APP_NAME;
 use windows_rdp_manager::platform::single_instance::{CliArgs, try_acquire_or_forward};
 use windows_rdp_manager::platform::tray::TrayController;
 use windows_rdp_manager::platform::{AppEvent, window_control};
@@ -49,7 +50,7 @@ fn main() {
                 // Título nativo da janela (Alt+Tab, barra de tarefas). A barra
                 // de título é desenhada pelo app, mas o HWND precisa do texto.
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Windows RDP Manager".into()),
+                    title: Some(APP_NAME.into()),
                     ..TitleBar::title_bar_options()
                 }),
                 ..TitleBar::window_options()

@@ -50,7 +50,8 @@ Aplicação 100% nativa em **Rust** (binário único):
 ### Comandos
 
 ```powershell
-# Executar em modo desenvolvimento
+# Executar em modo desenvolvimento (usa dados próprios em %APPDATA%\windows-rdp-manager-dev
+# e roda em paralelo ao aplicativo instalado, sem acessar as conexões dele)
 cargo run
 
 # Rodar testes automatizados

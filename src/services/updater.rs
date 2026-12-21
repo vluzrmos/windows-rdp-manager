@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
+use crate::platform::app_identity::UPDATE_TEMP_DIR_NAME;
 use crate::build_info;
 use crate::models::{CachedAsset, CachedRelease, UpdateCheckState};
 
@@ -32,7 +33,6 @@ const STARTUP_CHECK_BASE_DELAY_SECS: u64 = 45;
 const MAX_BACKOFF_SECS: u64 = 24 * 60 * 60;
 const DEFAULT_BACKOFF_SECS: u64 = 60 * 60;
 
-const UPDATE_TEMP_DIR_NAME: &str = "windows-rdp-manager-update";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 

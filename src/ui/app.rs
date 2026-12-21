@@ -1055,7 +1055,8 @@ impl RdpManagerApp {
         self.update_timer_gen += 1;
         let timer_gen = self.update_timer_gen;
 
-        if !self.settings.auto_check_updates {
+        // Em desenvolvimento a atualização automática instalaria a versão publicada.
+        if cfg!(debug_assertions) || !self.settings.auto_check_updates {
             return;
         }
 

@@ -13,12 +13,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-pub const APP_USER_MODEL_ID: &str = "br.com.vluzrmos.windowsrdpmanager";
+use crate::platform::app_identity::APP_USER_MODEL_ID;
+
 pub const REPOSITORY_URL: &str = "https://github.com/vluzrmos/windows-rdp-manager";
 
 pub fn set_app_user_model_id() {
+    let app_id = windows::core::HSTRING::from(APP_USER_MODEL_ID);
     unsafe {
-        let _ = SetCurrentProcessExplicitAppUserModelID(w!("br.com.vluzrmos.windowsrdpmanager"));
+        let _ = SetCurrentProcessExplicitAppUserModelID(&app_id);
     }
 }
 

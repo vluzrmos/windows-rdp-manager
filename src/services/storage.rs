@@ -8,6 +8,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::models::{AppSettings, ExportData, RdpConnection, UpdateCheckState};
+use crate::platform::app_identity::DATA_DIR_NAME;
 use crate::services::crypto;
 
 pub struct StorageService {
@@ -20,7 +21,7 @@ impl StorageService {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("windows-rdp-manager");
+            .join(DATA_DIR_NAME);
         Self::with_dir(base)
     }
 

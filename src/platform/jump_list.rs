@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{BSTR, Interface, PCWSTR};
 
 use crate::models::RdpConnection;
-use crate::platform::window_control::APP_USER_MODEL_ID;
+use crate::platform::app_identity::APP_USER_MODEL_ID;
 
 const CONNECT_ARG: &str = "--connect=";
 const NEW_CONNECTION_ARG: &str = "--new-connection";
