@@ -10,12 +10,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowHandle, WindowOptions, div, px, rgb, size,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, px, rgb,
 };
 
 use crate::build_info;
 use crate::models::{
     AppSettings, AutoConnectMode, DEFAULT_RDP_PORT, PingResult, RdpConnection, ScreenMode,
+    WindowKey, WindowSize,
 };
 use crate::platform::single_instance::CliArgs;
 use crate::platform::tray::TrayController;
@@ -45,6 +46,10 @@ use crate::ui::sidebar::render_sidebar;
 use crate::ui::theme;
 use crate::ui::title_bar::{TITLE_BAR_HEIGHT, render_title_bar};
 use crate::ui::toast::{ToastKind, ToastMessage, render_toast};
+use crate::ui::window_size::{
+    DETACHED_MIN_SIZE, available_area, opening_bounds, opening_size, to_gpui_size,
+    track_window_size,
+};
 
 pub const GROUP_ALL: &str = "ALL";
 pub const GROUP_FAVORITES: &str = "FAVORITES";
@@ -135,6 +140,10 @@ impl RdpManagerApp {
             }
         });
 
+        let opened_size = opening_size(&storage, &WindowKey::Main, cx);
+        let size_tracking =
+            track_window_size(storage.clone(), WindowKey::Main, opened_size, window, cx);
+
         let focus_handle = cx.focus_handle();
         if !cli.hidden {
             window.focus(&focus_handle, cx);
@@ -176,7 +185,7 @@ impl RdpManagerApp {
             toast_seq: 0,
             ping_timer_gen: 0,
             focus_handle,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, size_tracking],
         };
 
         app.sync_jump_list_and_tray();
@@ -574,6 +583,7 @@ impl RdpManagerApp {
 
     pub fn execute_delete(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.storage.delete_connection(id).unwrap_or(false) {
+            let _ = self.storage.forget_connection_window_size(id);
             self.connections.retain(|c| c.id != id);
             self.sync_jump_list_and_tray();
             self.restart_auto_ping_timer(cx);
@@ -607,15 +617,18 @@ impl RdpManagerApp {
         start_fullscreen: bool,
         cx: &mut Context<Self>,
     ) {
-        let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
+        let mut opened_size =
+            opening_size(&self.storage, &WindowKey::Connection(id.to_string()), cx);
+        // Ao sair da tela cheia a janela volta ao tamanho normal, não maximizada.
+        opened_size.maximized &= !start_fullscreen;
         let title = session_window_title(&session.read(cx).conn);
         let options = WindowOptions {
             window_bounds: Some(if start_fullscreen {
-                WindowBounds::Fullscreen(bounds)
+                WindowBounds::Fullscreen(Bounds::centered(None, to_gpui_size(opened_size), cx))
             } else {
-                WindowBounds::Windowed(bounds)
+                opening_bounds(opened_size, cx)
             }),
-            window_min_size: Some(size(px(640.), px(420.))),
+            window_min_size: Some(to_gpui_size(DETACHED_MIN_SIZE)),
             show: true,
             focus: true,
             titlebar: Some(TitlebarOptions {
@@ -626,13 +639,17 @@ impl RdpManagerApp {
         };
         let session_id = id.to_string();
         let app_tx = self.app_tx.clone();
+        let storage = self.storage.clone();
         match cx.open_window(options, |win, cx| {
             cx.new(|cx| {
+                let key = WindowKey::Connection(session_id.clone());
+                let size_tracking = track_window_size(storage, key, opened_size, win, cx);
                 DetachedSessionWindow::new(
                     session_id.clone(),
                     session,
                     start_fullscreen,
                     app_tx,
+                    size_tracking,
                     win,
                     cx,
                 )
@@ -649,6 +666,18 @@ impl RdpManagerApp {
                 );
             }
         }
+    }
+
+    /// Resolução inicial da sessão remota para o tamanho com que a janela destacada vai abrir.
+    fn detached_viewport(&self, id: &str, cx: &Context<Self>) -> (u16, u16) {
+        const CHROME_HEIGHT: u32 = 40;
+        let opened = opening_size(&self.storage, &WindowKey::Connection(id.to_string()), cx);
+        let WindowSize { width, height, .. } = opened;
+        let (w, h) = available_area(cx)
+            .filter(|_| opened.maximized)
+            .unwrap_or((width, height));
+        let to_u16 = |v: u32| v.min(u16::MAX as u32) as u16;
+        (to_u16(w), to_u16(h.saturating_sub(CHROME_HEIGHT)))
     }
 
     pub fn connect_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -735,7 +764,7 @@ impl RdpManagerApp {
                         .and_then(window_control::current_monitor_size)
                         .unwrap_or((1920, 1080))
                 } else {
-                    (1200, 740)
+                    self.detached_viewport(id, cx)
                 };
                 session.update(cx, |s, cx| {
                     s.is_detached = true;

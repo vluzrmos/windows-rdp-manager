@@ -3,10 +3,9 @@
 use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{
-    AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext, QuitMode, TitlebarOptions, WindowOptions};
 
+use windows_rdp_manager::models::WindowKey;
 use windows_rdp_manager::platform::app_identity::APP_NAME;
 use windows_rdp_manager::platform::single_instance::{CliArgs, try_acquire_or_forward};
 use windows_rdp_manager::platform::tray::TrayController;
@@ -16,6 +15,9 @@ use windows_rdp_manager::services::storage::StorageService;
 use windows_rdp_manager::ui::actions::bind_keys;
 use windows_rdp_manager::ui::app::RdpManagerApp;
 use windows_rdp_manager::ui::theme::apply_dark_theme;
+use windows_rdp_manager::ui::window_size::{
+    MAIN_MIN_SIZE, opening_bounds, opening_size, to_gpui_size,
+};
 
 fn main() {
     window_control::set_app_user_model_id();
@@ -41,10 +43,18 @@ fn main() {
 
             let tray = TrayController::new(event_tx.clone(), &initial_connections).ok();
 
-            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+            // Um redimensionamento logo antes de sair ainda pode não ter ido para o disco.
+            let storage_quit = Arc::clone(&storage);
+            cx.on_app_quit(move |_| {
+                let _ = storage_quit.flush_window_sizes();
+                async {}
+            })
+            .detach();
+
+            let opened = opening_size(&storage, &WindowKey::Main, cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.), px(600.))),
+                window_bounds: Some(opening_bounds(opened, cx)),
+                window_min_size: Some(to_gpui_size(MAIN_MIN_SIZE)),
                 show: !cli.hidden,
                 focus: !cli.hidden,
                 // Título nativo da janela (Alt+Tab, barra de tarefas). A barra

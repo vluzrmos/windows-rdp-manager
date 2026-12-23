@@ -4,8 +4,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
-    rgb,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowControlArea, div, px, rgb,
 };
 
 use crate::models::ScalingMode;
@@ -32,6 +32,7 @@ pub struct DetachedSessionWindow {
     pub reattaching: bool,
     pub app_tx: async_channel::Sender<AppEvent>,
     native_title: String,
+    _size_tracking: Subscription,
 }
 
 impl DetachedSessionWindow {
@@ -40,6 +41,7 @@ impl DetachedSessionWindow {
         session: Entity<RdpSession>,
         start_fullscreen: bool,
         app_tx: async_channel::Sender<AppEvent>,
+        size_tracking: Subscription,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -74,6 +76,7 @@ impl DetachedSessionWindow {
             reattaching: false,
             app_tx,
             native_title,
+            _size_tracking: size_tracking,
         }
     }
 

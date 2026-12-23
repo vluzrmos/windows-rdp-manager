@@ -7,13 +7,24 @@ use anyhow::{Context, Result, anyhow};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::models::{AppSettings, ExportData, RdpConnection, UpdateCheckState};
+use crate::models::{
+    AppSettings, ExportData, RdpConnection, UpdateCheckState, WindowKey, WindowSize, WindowSizes,
+};
 use crate::platform::app_identity::DATA_DIR_NAME;
 use crate::services::crypto;
 
 pub struct StorageService {
     data_dir: PathBuf,
     io_lock: Mutex<()>,
+    window_sizes: Mutex<WindowSizesCache>,
+}
+
+/// Tamanhos de janela em memória; o disco só é atualizado em `flush_window_sizes`.
+#[derive(Default)]
+struct WindowSizesCache {
+    /// `None` até a primeira leitura do arquivo.
+    sizes: Option<WindowSizes>,
+    dirty: bool,
 }
 
 impl StorageService {
@@ -29,6 +40,7 @@ impl StorageService {
         Self {
             data_dir,
             io_lock: Mutex::new(()),
+            window_sizes: Mutex::default(),
         }
     }
 
@@ -53,6 +65,10 @@ impl StorageService {
 
     fn update_state_file(&self) -> PathBuf {
         self.data_dir.join("update_state.json")
+    }
+
+    fn window_state_file(&self) -> PathBuf {
+        self.data_dir.join("window_state.json")
     }
 
     fn write_atomic(&self, path: &Path, content: &str) -> Result<()> {
@@ -309,6 +325,58 @@ impl StorageService {
         let _guard = self.io_lock.lock().unwrap();
         let json = serde_json::to_string_pretty(state)?;
         self.write_atomic(&self.update_state_file(), &json)
+    }
+
+    /// Acessa os tamanhos em memória; arquivo ausente ou inválido vira o padrão.
+    fn with_window_sizes<R>(&self, f: impl FnOnce(&mut WindowSizes, &mut bool) -> R) -> R {
+        let mut cache = self.window_sizes.lock().unwrap();
+        let WindowSizesCache { sizes, dirty } = &mut *cache;
+        let sizes = sizes.get_or_insert_with(|| {
+            fs::read_to_string(self.window_state_file())
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default()
+        });
+        f(sizes, dirty)
+    }
+
+    pub fn window_size(&self, key: &WindowKey) -> Option<WindowSize> {
+        self.with_window_sizes(|sizes, _| match key {
+            WindowKey::Main => sizes.main,
+            WindowKey::Connection(id) => sizes.connections.get(id).copied(),
+        })
+    }
+
+    /// Guarda o tamanho em memória. Retorna `true` se passou a haver algo a gravar, isto é,
+    /// se quem chamou deve agendar um `flush_window_sizes`.
+    pub fn remember_window_size(&self, key: &WindowKey, size: WindowSize) -> bool {
+        self.with_window_sizes(|sizes, dirty| {
+            let previous = match key {
+                WindowKey::Main => sizes.main.replace(size),
+                WindowKey::Connection(id) => sizes.connections.insert(id.clone(), size),
+            };
+            let newly_dirty = previous != Some(size) && !*dirty;
+            *dirty |= newly_dirty;
+            newly_dirty
+        })
+    }
+
+    pub fn forget_connection_window_size(&self, id: &str) -> Result<()> {
+        self.with_window_sizes(|sizes, dirty| {
+            *dirty |= sizes.connections.remove(id).is_some();
+        });
+        self.flush_window_sizes()
+    }
+
+    /// Grava os tamanhos pendentes, se houver.
+    pub fn flush_window_sizes(&self) -> Result<()> {
+        self.with_window_sizes(|sizes, dirty| {
+            if !std::mem::take(dirty) {
+                return Ok(());
+            }
+            let json = serde_json::to_string_pretty(sizes)?;
+            self.write_atomic(&self.window_state_file(), &json)
+        })
     }
 }
 

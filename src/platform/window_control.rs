@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsZoomed,
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
     SW_HIDE, SW_MAXIMIZE, SW_NORMAL, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow,
     ShowWindow, ShowWindowAsync,
 };
@@ -74,6 +74,15 @@ pub fn show_and_focus_window(hwnd_raw: isize) {
             let _ = AttachThreadInput(cur_thread, fg_thread, false);
         }
     }
+}
+
+/// A janela está na tela: nem oculta na bandeja, nem minimizada.
+pub fn is_window_presented(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
 }
 
 pub fn is_window_maximized(hwnd_raw: isize) -> bool {

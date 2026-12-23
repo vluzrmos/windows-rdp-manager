@@ -972,3 +972,46 @@ fn always_dock_setting_defaults_off_and_round_trips() {
     let json = serde_json::to_string(&on).unwrap();
     assert!(serde_json::from_str::<AppSettings>(&json).unwrap().always_dock_connections);
 }
+
+#[test]
+fn window_sizes_are_remembered_per_connection() {
+    use windows_rdp_manager::models::{WindowKey, WindowSize};
+
+    let dir = TempDir::new().unwrap();
+    let open = || StorageService::with_dir(dir.path().to_path_buf());
+    let conn = |id: &str| WindowKey::Connection(id.to_string());
+    let main = WindowSize { maximized: true, ..WindowSize::new(1300, 850) };
+
+    let storage = open();
+    assert_eq!(storage.window_size(&WindowKey::Main), None);
+    // Só a primeira mudança pendente pede gravação; as seguintes vão no mesmo flush.
+    assert!(storage.remember_window_size(&WindowKey::Main, main));
+    assert!(!storage.remember_window_size(&conn("a"), WindowSize::new(800, 600)));
+    assert!(!storage.remember_window_size(&conn("b"), WindowSize::new(1000, 700)));
+    storage.flush_window_sizes().unwrap();
+    assert!(!storage.remember_window_size(&conn("a"), WindowSize::new(800, 600)));
+
+    let storage = open();
+    assert_eq!(storage.window_size(&WindowKey::Main), Some(main));
+    assert_eq!(storage.window_size(&conn("a")), Some(WindowSize::new(800, 600)));
+    storage.forget_connection_window_size("a").unwrap();
+
+    let storage = open();
+    assert_eq!(storage.window_size(&conn("a")), None);
+    assert_eq!(storage.window_size(&conn("b")), Some(WindowSize::new(1000, 700)));
+
+    std::fs::write(dir.path().join("window_state.json"), "{corrompido").unwrap();
+    assert_eq!(open().window_size(&WindowKey::Main), None);
+}
+
+#[test]
+fn remembered_window_size_fits_the_current_monitor() {
+    use windows_rdp_manager::models::WindowSize;
+
+    let min = WindowSize::new(640, 420);
+    let fit = |w, h, area| WindowSize::new(w, h).fit(min, area);
+    assert_eq!(fit(2500, 1300, Some((1920, 1040))), WindowSize::new(1920, 1040));
+    assert_eq!(fit(1000, 700, Some((1920, 1040))), WindowSize::new(1000, 700));
+    assert_eq!(fit(10, 10, None), min);
+    assert_eq!(fit(1000, 700, Some((600, 400))), min);
+}

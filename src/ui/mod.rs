@@ -11,3 +11,4 @@ pub mod tab_bar;
 pub mod theme;
 pub mod title_bar;
 pub mod toast;
+pub mod window_size;
