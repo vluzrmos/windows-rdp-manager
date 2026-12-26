@@ -2,6 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use gpui_kit::MouseButton;
+use ironrdp_cfg::AudioMode;
 use ironrdp_client::config::{ClipboardType, Config, ConfigBuilder, Destination, TransportKind};
 use ironrdp_client::output_channel::output_channel;
 use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent};
@@ -23,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use crate::models::{RdpConnection, ScreenMode};
+use crate::services::audio::SessionAudioControl;
 
 static TOKIO_RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
@@ -211,6 +213,7 @@ pub fn build_ironrdp_config(
     conn: &RdpConnection,
     password: &str,
     desktop_size: (u16, u16),
+    audio: &SessionAudioControl,
 ) -> Result<Config> {
     let host = conn.host.trim();
     if host.is_empty() {
@@ -237,8 +240,11 @@ pub fn build_ironrdp_config(
         ClipboardType::Disable
     };
 
-    let sound_enabled = conn.resources.audio_mode == 0;
-    let rdpdr_enabled = conn.resources.redirect_drives || conn.resources.redirect_printers;
+    let audio_mode = match conn.resources.audio_mode {
+        0 => AudioMode::RedirectToClient,
+        1 => AudioMode::PlayOnServer,
+        _ => AudioMode::Disabled,
+    };
 
     let mut builder = ConfigBuilder::new()
         .with_destination(Destination::from_parts(host, conn.effective_port()))
@@ -258,8 +264,15 @@ pub fn build_ironrdp_config(
         .with_server_pointer(true)
         .with_pointer_software_rendering(false)
         .with_clipboard(clipboard_mode)
-        .with_sound(sound_enabled)
-        .with_rdpdr(rdpdr_enabled);
+        .with_audio_mode(audio_mode)
+        // Sempre anunciado, para o microfone poder ser ligado sem reconectar. Desligado, o servidor
+        // recebe silêncio e o dispositivo local nem é aberto.
+        .with_audio_capture(true)
+        .with_audio_output_device(Some(audio.device_token()))
+        .with_audio_input_device(Some(audio.device_token()))
+        // Sem o canal RDPDR o Windows remoto não cria o dispositivo "Áudio Remoto" ("Nenhum
+        // dispositivo de som"), mesmo sem unidades ou impressoras redirecionadas.
+        .with_rdpdr(true);
 
     if let Some(domain) = conn.domain.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
         builder = builder.with_domain(domain);
@@ -374,9 +387,10 @@ pub fn spawn_session(
     conn: &RdpConnection,
     password: &str,
     desktop_size: (u16, u16),
+    audio: &SessionAudioControl,
 ) -> Result<(IronRdpHandle, async_channel::Receiver<SessionEvent>)> {
     super::ensure_tls_crypto_provider();
-    let config = build_ironrdp_config(conn, password, desktop_size)?;
+    let config = build_ironrdp_config(conn, password, desktop_size, audio)?;
     let (rdp_out_tx, mut rdp_out_rx) = output_channel(16);
     let (ui_tx, ui_rx) = async_channel::unbounded::<SessionEvent>();
 

@@ -15,6 +15,7 @@ ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP", branch = "master
 ironrdp-cfg = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
 ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
 ironrdp-cliprdr-native = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
+ironrdp-rdpsnd-native = { git = "https://github.com/Devolutions/IronRDP", branch = "master", features = ["capture"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 smallvec = "1"
 windows = { version = "0.62", features = [
@@ -60,7 +61,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
 gpui-kit = { version = "0.11.0", default-features = false, features = ["component", "assets", "test-support"] }
+ironrdp-rdpeai = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
+ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
 tempfile = "3"
 
 [build-dependencies]
 winresource = "0.1"
+
+# Volume, mudo e microfone por sessão; ver vendor/ironrdp-rdpsnd-native/README.md.
+[patch."https://github.com/Devolutions/IronRDP"]
+ironrdp-rdpsnd-native = { path = "vendor/ironrdp-rdpsnd-native" }

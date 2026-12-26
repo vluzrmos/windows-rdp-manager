@@ -8,7 +8,8 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
-use crate::models::{AppSettings, DEFAULT_RDP_PORT};
+use crate::models::{AppSettings, AudioDevice, DEFAULT_RDP_PORT};
+use crate::services::audio::AudioDevices;
 use crate::services::capture;
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
@@ -27,6 +28,10 @@ pub struct SettingsModalState {
     pub start_with_windows: bool,
     pub confirm_before_delete: bool,
     pub always_dock_connections: bool,
+    pub audio_output_device: Option<AudioDevice>,
+    pub audio_input_device: Option<AudioDevice>,
+    /// `None` enquanto os dispositivos são consultados.
+    pub audio_devices: Option<AudioDevices>,
     pub auto_check_updates: bool,
     pub auto_update_enabled: bool,
     pub auto_update_in_background: bool,
@@ -72,6 +77,9 @@ impl SettingsModalState {
             start_with_windows: settings.start_with_windows,
             confirm_before_delete: settings.confirm_before_delete,
             always_dock_connections: settings.always_dock_connections,
+            audio_output_device: settings.audio_output_device.clone(),
+            audio_input_device: settings.audio_input_device.clone(),
+            audio_devices: None,
             auto_check_updates: settings.auto_check_updates,
             auto_update_enabled: settings.auto_update_enabled,
             auto_update_in_background: settings.auto_update_in_background,
@@ -142,6 +150,18 @@ pub fn render_settings_modal(
                         }
                     }),
                 )),
+        )
+        // Áudio das sessões
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(field_label("Áudio das Conexões"))
+                .child(audio_device_picker(state, AudioDeviceKind::Output, cx))
+                .child(audio_device_picker(state, AudioDeviceKind::Input, cx)),
         )
         // Comportamento e Bandeja
         .child(
@@ -627,4 +647,135 @@ pub fn render_settings_modal(
         body,
         footer,
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AudioDeviceKind {
+    Output,
+    Input,
+}
+
+/// Lista de escolha do dispositivo de saída ou do microfone, com "Dispositivo Padrão" no topo.
+fn audio_device_picker(
+    state: &SettingsModalState,
+    kind: AudioDeviceKind,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    let (id, icon, title, selected, devices) = match kind {
+        AudioDeviceKind::Output => (
+            "sett-audio-out",
+            IconName::Volume2,
+            "Dispositivo de saída",
+            &state.audio_output_device,
+            state.audio_devices.as_ref().map(|d| &d.outputs),
+        ),
+        AudioDeviceKind::Input => (
+            "sett-audio-in",
+            IconName::Mic,
+            "Microfone",
+            &state.audio_input_device,
+            state.audio_devices.as_ref().map(|d| &d.inputs),
+        ),
+    };
+
+    let current_default = devices.and_then(|list| list.iter().find(|d| d.is_default));
+    let mut options: Vec<(Option<AudioDevice>, String)> = vec![(
+        None,
+        match current_default {
+            Some(device) => format!("Dispositivo Padrão — agora: {}", device.name),
+            None => "Dispositivo Padrão".to_string(),
+        },
+    )];
+    options.extend(devices.into_iter().flatten().map(|d| {
+        let device = AudioDevice {
+            id: d.id.clone(),
+            name: d.name.clone(),
+        };
+        (Some(device), d.name.clone())
+    }));
+    // O escolhido continua visível mesmo desconectado.
+    if let Some(device) = selected
+        && !options
+            .iter()
+            .any(|(option, _)| option.as_ref().is_some_and(|o| o.id == device.id))
+    {
+        let label = if devices.is_some() {
+            format!("{} (desconectado: usando o padrão)", device.name)
+        } else {
+            device.name.clone()
+        };
+        options.push((Some(device.clone()), label));
+    }
+
+    div()
+        .w_full()
+        .min_w_0()
+        .p(px(12.))
+        .rounded(px(8.))
+        .bg(theme::color_alpha(theme::BG_SLATE_900, 0.45))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SLATE_800))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::TEXT_SLATE_200))
+                .child(Icon::new(icon).size(px(13.)).text_color(rgb(theme::TEXT_SLATE_400)))
+                .child(title),
+        )
+        .children(options.into_iter().enumerate().map(|(index, (option, label))| {
+            let active = option.as_ref().map(|d| &d.id) == selected.as_ref().map(|d| &d.id);
+            div()
+                .id((id, index))
+                .w_full()
+                .min_w_0()
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .border_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .when(active, |s| {
+                    s.bg(theme::color_alpha(theme::BLUE_600, 0.25))
+                        .border_color(rgb(theme::BLUE_500))
+                        .text_color(rgb(theme::TEXT_WHITE))
+                })
+                .when(!active, |s| {
+                    s.bg(rgb(theme::BG_SLATE_900))
+                        .border_color(rgb(theme::BORDER_SLATE_700))
+                        .text_color(rgb(theme::TEXT_SLATE_300))
+                        .hover(|h| h.border_color(rgb(theme::TEXT_SLATE_500)))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(m) = &mut this.settings_modal {
+                        match kind {
+                            AudioDeviceKind::Output => m.audio_output_device = option.clone(),
+                            AudioDeviceKind::Input => m.audio_input_device = option.clone(),
+                        }
+                        cx.notify();
+                    }
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when(active, |el| {
+                    el.child(
+                        Icon::new(IconName::Check)
+                            .size(px(12.))
+                            .flex_shrink_0()
+                            .text_color(rgb(theme::BLUE_400)),
+                    )
+                })
+        }))
+        .into_any_element()
 }

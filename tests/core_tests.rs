@@ -12,6 +12,7 @@ use windows_rdp_manager::models::{
     RdpExperience, RdpGateway, RdpLocalResources, ScreenMode,
 };
 use windows_rdp_manager::platform::keyboard_hook;
+use windows_rdp_manager::services::audio::SessionAudioControl;
 use windows_rdp_manager::services::crypto;
 use windows_rdp_manager::services::ironrdp_session;
 use windows_rdp_manager::services::ping;
@@ -133,7 +134,13 @@ fn ironrdp_desktop_size_and_config_mapping() {
         (1920, 1080)
     );
 
-    let config = ironrdp_session::build_ironrdp_config(&conn, "Secret#123", (1920, 1080)).unwrap();
+    let config = ironrdp_session::build_ironrdp_config(
+        &conn,
+        "Secret#123",
+        (1920, 1080),
+        &SessionAudioControl::new(false),
+    )
+    .unwrap();
     assert_eq!(config.connector().desktop_size.width, 1920);
     assert_eq!(config.connector().desktop_size.height, 1080);
     assert!(config.connector().autologon);
@@ -440,7 +447,13 @@ fn live_rdp_test_server_handshake_and_frames() {
 
     let t0 = Instant::now();
     let (handle, rx) =
-        ironrdp_session::spawn_session(&conn, &password, (1280, 720)).expect("spawn_session");
+        ironrdp_session::spawn_session(
+            &conn,
+            &password,
+            (1280, 720),
+            &SessionAudioControl::new(false),
+        )
+        .expect("spawn_session");
 
     let mut frame_count = 0usize;
     let mut first_frame_at: Option<Instant> = None;

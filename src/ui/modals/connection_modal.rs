@@ -1330,7 +1330,7 @@ fn render_resources_tab(
                     state.audio_capture,
                     false,
                     "Gravar a partir deste computador (Redirecionar Microfone)",
-                    "Habilita captura de microfone local na sessão remota",
+                    "Conecta com o microfone já ativado. Você pode ativar e desativar depois, na barra da conexão",
                     cx.listener(|this, checked, _, cx| {
                         if let Some(m) = &mut this.connection_modal {
                             m.audio_capture = *checked;

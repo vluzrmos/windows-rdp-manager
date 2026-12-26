@@ -1,5 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+/// Dispositivo de áudio escolhido pelo usuário. O nome serve para exibi-lo quando está desconectado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -22,6 +30,12 @@ pub struct AppSettings {
     /// Abre toda nova conexão em aba, ignorando o modo de exibição do perfil.
     #[serde(default)]
     pub always_dock_connections: bool,
+    /// Saída de som das sessões; `None` acompanha o dispositivo padrão do Windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output_device: Option<AudioDevice>,
+    /// Microfone das sessões; `None` acompanha o dispositivo padrão do Windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_input_device: Option<AudioDevice>,
     #[serde(default = "default_group")]
     pub default_group: String,
     #[serde(default)]
@@ -52,6 +66,8 @@ impl Default for AppSettings {
             start_with_windows: false,
             confirm_before_delete: true,
             always_dock_connections: false,
+            audio_output_device: None,
+            audio_input_device: None,
             default_group: "Geral".to_string(),
             capture_dir: String::new(),
             auto_check_updates: true,

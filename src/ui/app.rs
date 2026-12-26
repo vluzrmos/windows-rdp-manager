@@ -21,6 +21,7 @@ use crate::models::{
 use crate::platform::single_instance::CliArgs;
 use crate::platform::tray::TrayController;
 use crate::platform::{AppEvent, NavigateTarget, autostart, jump_list, keyboard_hook, window_control};
+use crate::services::audio;
 use crate::services::ironrdp_session::SessionStatus;
 use crate::services::ping;
 use crate::services::storage::{StorageService, now_ms};
@@ -127,6 +128,7 @@ impl RdpManagerApp {
     ) -> Self {
         let connections = storage.get_connections();
         let settings = storage.get_settings();
+        audio::apply_audio_devices(&settings);
 
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -371,6 +373,7 @@ impl RdpManagerApp {
     pub fn reload_data(&mut self, cx: &mut Context<Self>) {
         self.connections = self.storage.get_connections();
         self.settings = self.storage.get_settings();
+        audio::apply_audio_devices(&self.settings);
         self.sync_jump_list_and_tray();
         self.restart_auto_ping_timer(cx);
         self.restart_auto_update_timer(false, cx);
@@ -492,6 +495,19 @@ impl RdpManagerApp {
     pub fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         keyboard_hook::clear_all_capture();
         self.settings_modal = Some(SettingsModalState::from_settings(&self.settings, window, cx));
+        cx.spawn(async move |this, cx| {
+            let devices = cx
+                .background_executor()
+                .spawn(async { audio::list_audio_devices() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(modal) = &mut app.settings_modal {
+                    modal.audio_devices = Some(devices);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1493,6 +1509,8 @@ impl RdpManagerApp {
         updated.start_with_windows = modal.start_with_windows;
         updated.confirm_before_delete = modal.confirm_before_delete;
         updated.always_dock_connections = modal.always_dock_connections;
+        updated.audio_output_device = modal.audio_output_device.clone();
+        updated.audio_input_device = modal.audio_input_device.clone();
         updated.auto_check_updates = modal.auto_check_updates;
         updated.auto_update_enabled = modal.auto_update_enabled;
         updated.auto_update_in_background = if modal.auto_update_enabled {
@@ -1522,6 +1540,7 @@ impl RdpManagerApp {
             Ok(saved) => {
                 self.settings = saved;
                 self.settings_modal = None;
+                audio::apply_audio_devices(&self.settings);
                 self.sync_jump_list_and_tray();
                 self.restart_auto_ping_timer(cx);
                 self.restart_auto_update_timer(false, cx);

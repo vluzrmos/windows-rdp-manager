@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    AnyElement, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, WeakEntity,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, WeakEntity,
     Window, canvas, deferred, div, img, px, rgb,
 };
 use image::{Frame as ImageFrame, RgbaImage};
@@ -20,6 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::models::connection::{RdpConnection, ScalingMode};
 use crate::platform::{AppEvent, keyboard_hook, remote_cursor, window_control};
+use crate::services::audio::SessionAudioControl;
 use crate::services::capture::{self, CaptureRegion, SessionRecorder};
 use crate::services::ironrdp_session::{
     IronRdpHandle, RemotePointerUpdate, SessionEvent, SessionStatus, clamp_even_dimension,
@@ -29,7 +31,7 @@ use crate::services::storage::StorageService;
 use crate::ui::theme;
 
 const MAX_STALE_FRAMES: usize = 8;
-const ESTIMATED_PILL_WIDTH: f32 = 580.0;
+const ESTIMATED_PILL_WIDTH: f32 = 670.0;
 const PILL_EDGE_MARGIN: f32 = 8.0;
 const MIN_SELECTION_PX: f32 = 16.0;
 
@@ -38,6 +40,7 @@ pub enum SessionMenuKind {
     Screenshot,
     Record,
     Scaling,
+    Volume,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +76,12 @@ pub struct RdpSession {
     painted_image_bounds: Rc<Cell<Bounds<Pixels>>>,
     scroll_handle: ScrollHandle,
     pub handle: Option<IronRdpHandle>,
+    /// Som e microfone; sobrevive às reconexões.
+    audio: SessionAudioControl,
+    /// Se a conexão atual foi aberta reproduzindo o som neste computador.
+    sound_redirected: bool,
+    volume_slider: Entity<SliderState>,
+    _volume_subscription: Subscription,
     pub focus_handle: FocusHandle,
     pub app_tx: async_channel::Sender<AppEvent>,
     storage: Arc<StorageService>,
@@ -113,6 +122,20 @@ impl RdpSession {
         cx: &mut Context<Self>,
     ) -> Self {
         let scaling_mode = conn.display.effective_scaling_mode();
+        let audio = SessionAudioControl::new(conn.resources.audio_capture);
+        let sound_redirected = conn.resources.audio_mode == 0;
+        let volume_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(100.)
+                .step(1.)
+                .default_value(f32::from(audio.volume()))
+        });
+        let volume_subscription =
+            cx.subscribe(&volume_slider, |this, _, event: &SliderEvent, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                this.set_volume(value.end().round() as u8, cx);
+            });
         Self {
             conn,
             password: Zeroizing::new(String::new()),
@@ -129,6 +152,10 @@ impl RdpSession {
             painted_image_bounds: Rc::new(Cell::new(Bounds::default())),
             scroll_handle: ScrollHandle::new(),
             handle: None,
+            audio,
+            sound_redirected,
+            volume_slider,
+            _volume_subscription: volume_subscription,
             focus_handle: cx.focus_handle(),
             app_tx,
             storage,
@@ -181,7 +208,8 @@ impl RdpSession {
         self.last_pointer = RemotePointerUpdate::Default;
         remote_cursor::clear_for_session(&self.conn.id);
 
-        match spawn_session(&self.conn, &self.password, desktop_size) {
+        self.sound_redirected = self.conn.resources.audio_mode == 0;
+        match spawn_session(&self.conn, &self.password, desktop_size, &self.audio) {
             Ok((handle, rx)) => {
                 self.handle = Some(handle);
                 cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -529,7 +557,40 @@ impl RdpSession {
     }
 
     pub fn update_connection_metadata(&mut self, conn: RdpConnection, cx: &mut Context<Self>) {
+        if conn.resources.audio_capture != self.conn.resources.audio_capture {
+            self.audio.set_microphone_enabled(conn.resources.audio_capture);
+        }
         self.conn = conn;
+        cx.notify();
+    }
+
+    pub fn audio(&self) -> &SessionAudioControl {
+        &self.audio
+    }
+
+    pub fn toggle_sound(&mut self, cx: &mut Context<Self>) {
+        if !self.sound_redirected {
+            self.show_capture_notice(
+                "Esta conexão não reproduz som neste computador. Mude em Editar > Recursos e reconecte.",
+                true,
+                cx,
+            );
+            return;
+        }
+        self.audio.set_muted(!self.audio.is_muted());
+        cx.notify();
+    }
+
+    /// Ajusta o volume; mexer nele reativa o som.
+    pub fn set_volume(&mut self, volume: u8, cx: &mut Context<Self>) {
+        self.audio.set_volume(volume);
+        self.audio.set_muted(false);
+        cx.notify();
+    }
+
+    pub fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
+        self.audio
+            .set_microphone_enabled(!self.audio.is_microphone_enabled());
         cx.notify();
     }
 
@@ -1032,6 +1093,123 @@ impl RdpSession {
         cx.stop_propagation();
     }
 
+    /// Botões de som, volume e microfone. `prefix` distingue as barras em que eles aparecem.
+    pub fn render_audio_controls(&self, prefix: &str, cx: &mut Context<Self>) -> AnyElement {
+        let id = |name: &str| SharedString::from(format!("{prefix}-{name}-{}", self.conn.id));
+        let volume = self.audio.volume();
+        let silent = !self.sound_redirected || self.audio.is_muted() || volume == 0;
+        let mic_on = self.audio.is_microphone_enabled();
+        let menu_open = self.open_menu == Some(SessionMenuKind::Volume);
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .flex_shrink_0()
+            .child(toolbar_icon_button(
+                id("sound"),
+                if silent {
+                    IconName::VolumeX
+                } else if volume < 50 {
+                    IconName::Volume1
+                } else {
+                    IconName::Volume2
+                },
+                if !self.sound_redirected {
+                    "Som não redirecionado nesta conexão"
+                } else if self.audio.is_muted() {
+                    "Ativar som"
+                } else {
+                    "Desativar som"
+                },
+                if self.sound_redirected && self.audio.is_muted() {
+                    ToolbarButtonTone::Danger
+                } else {
+                    ToolbarButtonTone::Normal
+                },
+                cx.listener(|this, _, _, cx| this.toggle_sound(cx)),
+            ))
+            .when(self.sound_redirected, |el| {
+                el.child(
+                    div()
+                        .relative()
+                        .child(toolbar_icon_button(
+                            id("volume"),
+                            IconName::SlidersHorizontal,
+                            format!("Volume: {volume}%"),
+                            if menu_open {
+                                ToolbarButtonTone::Active
+                            } else {
+                                ToolbarButtonTone::Normal
+                            },
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_menu(SessionMenuKind::Volume, cx);
+                            }),
+                        ))
+                        .when(menu_open, |el| {
+                            el.child(
+                                deferred(
+                                    div()
+                                        .id(id("volume-menu"))
+                                        .absolute()
+                                        .right(px(0.))
+                                        .top(px(28.))
+                                        .w(px(208.))
+                                        .px(px(14.))
+                                        .py(px(6.))
+                                        .rounded(px(8.))
+                                        .bg(rgb(theme::BG_SLATE_900))
+                                        .border_1()
+                                        .border_color(rgb(theme::BORDER_SLATE_700))
+                                        .shadow_lg()
+                                        .occlude()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(12.))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Slider::new(&self.volume_slider)
+                                                    .accessibility_label("Volume da sessão"),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(34.))
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_right()
+                                                .text_color(rgb(theme::TEXT_SLATE_200))
+                                                .child(format!("{volume}%")),
+                                        ),
+                                )
+                                .with_priority(10),
+                            )
+                        }),
+                )
+            })
+            .child(toolbar_icon_button(
+                id("mic"),
+                if mic_on { IconName::Mic } else { IconName::MicOff },
+                if mic_on {
+                    "Desativar microfone"
+                } else {
+                    "Ativar microfone"
+                },
+                if mic_on {
+                    ToolbarButtonTone::Active
+                } else {
+                    ToolbarButtonTone::Normal
+                },
+                cx.listener(|this, _, _, cx| this.toggle_microphone(cx)),
+            ))
+            .into_any_element()
+    }
+
     /// Botões da sessão encaixada, exibidos na barra de título do app.
     /// Desacoplar e fechar ficam na própria aba.
     pub fn render_docked_tools(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1046,6 +1224,7 @@ impl RdpSession {
             .items_center()
             .gap(px(4.))
             .flex_shrink_0()
+            .child(self.render_audio_controls("tab", cx))
             .child(capture_menu_button(
                 SharedString::from(format!("screenshot-{conn_id}")),
                 IconName::Camera,
@@ -1286,6 +1465,7 @@ impl RdpSession {
                             .h(px(16.))
                             .bg(rgb(theme::BORDER_SLATE_700)),
                     )
+                    .child(self.render_audio_controls("fs", cx))
                     .child(capture_menu_button(
                         SharedString::from(format!("fs-screenshot-{conn_id}")),
                         IconName::Camera,
@@ -2438,7 +2618,7 @@ fn render_overlay_card(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{AppContext as _, Render, TestAppContext, point};
+    use gpui_kit::{Render, TestAppContext, point};
 
     struct TestHost {
         session: gpui_kit::Entity<RdpSession>,
@@ -2501,6 +2681,26 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn audio_controls_change_volume_mute_and_microphone(cx: &mut TestAppContext) {
+        let session = cx.update(|cx| make_session(cx, ScalingMode::FitWindow, false, 800, 600));
+        session.update(cx, |s, cx| {
+            assert!(!s.audio.is_microphone_enabled());
+            s.toggle_microphone(cx);
+            assert!(s.audio.is_microphone_enabled());
+
+            s.toggle_sound(cx);
+            assert!(s.audio.is_muted());
+            s.set_volume(30, cx);
+            assert_eq!((s.audio.volume(), s.audio.is_muted()), (30, false));
+
+            // Sem som redirecionado não há o que silenciar.
+            s.sound_redirected = false;
+            s.toggle_sound(cx);
+            assert!(!s.audio.is_muted());
         });
     }
 

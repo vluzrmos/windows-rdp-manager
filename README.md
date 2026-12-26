@@ -29,6 +29,7 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
   - Repasse de atalhos do sistema (`Win`, `Alt+Tab`, `Ctrl`, `Alt`) para a sessão remota via hook `WH_KEYBOARD_LL` quando em foco.
   - Cursor remoto nativo (`HCURSOR`) atualizado dinamicamente pelo servidor.
   - Clipboard bidirecional (texto, imagens e arquivos entre host e sessão remota), redirecionamento de áudio e suporte a `RDPDR` (unidades/impressoras).
+- 🔊 **Som e Microfone por Conexão**: botões na barra da sessão (aba, janela separada e tela cheia) para ativar/desativar o som, ajustar o volume e ativar/desativar o microfone sem reconectar. Em Configurações, escolha o dispositivo de saída e o microfone, ou deixe em "Dispositivo Padrão" para acompanhar o que o Windows estiver usando.
 - 🎯 **Verificador de Porta TCP (Ping 3389)**: teste em lote concorrente, manual (`F5`) ou periódico configurável.
 - 🖥️ **Configurações de Tela e Auto-conexão**: Tela Cheia, janela/aba, resoluções personalizadas, Smart Sizing, redimensionamento dinâmico, profundidade de cor e auto-conexão ao iniciar o app.
 - 📁 **Organização por Grupos, Favoritos e Tags**: categorização, busca instantânea (`Ctrl + K`), visão em Grade de Cards ou Tabela Densa.
@@ -42,7 +43,7 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 Aplicação 100% nativa em **Rust** (binário único):
 
 - **Interface (GPUI)**: `src/ui/` usa `gpui-kit` (GPUI com renderização DirectX/DirectWrite) para o dashboard, barra de abas, sessões embutidas e janelas desassociadas.
-- **Cliente RDP (IronRDP)**: `src/services/ironrdp_session.rs` integra `ironrdp-client` (`rustls`, `cliprdr-native`, áudio, `rdpdr`, `gateway`) sobre runtime assíncrono `tokio`, com thread STA/OLE dedicada para clipboard nativo do Windows.
+- **Cliente RDP (IronRDP)**: `src/services/ironrdp_session.rs` integra `ironrdp-client` (`rustls`, `cliprdr-native`, áudio, `rdpdr`, `gateway`) sobre runtime assíncrono `tokio`, com thread STA/OLE dedicada para clipboard nativo do Windows. O backend de áudio é uma cópia adaptada em `vendor/ironrdp-rdpsnd-native` (veja o README da pasta).
 - **Integração Win32/COM**: `src/platform/` e `src/services/crypto.rs` usam a crate `windows` (DPAPI, `WH_KEYBOARD_LL`, `HCURSOR`, Jump List, Named Pipe/Mutex), `tray-icon` e `rfd`.
 
 ### Requisitos de Build

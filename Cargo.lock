@@ -5051,7 +5051,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-rdpsnd-native"
 version = "0.8.0"
-source = "git+https://github.com/Devolutions/IronRDP?branch=master#625bac8a763b19f8b96c9446ea6b2209c6c7ddcd"
 dependencies = [
  "cpal",
  "ironrdp-core",
@@ -10810,6 +10809,9 @@ dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-cliprdr-native",
  "ironrdp-pdu",
+ "ironrdp-rdpeai",
+ "ironrdp-rdpsnd",
+ "ironrdp-rdpsnd-native",
  "ironrdp-tls",
  "pbkdf2 0.12.2",
  "rand 0.8.8",

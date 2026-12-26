@@ -119,6 +119,9 @@ impl DetachedSessionWindow {
     }
 
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let audio_controls = self
+            .session
+            .update(cx, |s, cx| s.render_audio_controls("det", cx));
         let session = self.session.read(cx);
         let name = session.conn.name.clone();
         let host_label = format!("{}:{}", session.conn.host, session.conn.port);
@@ -184,6 +187,7 @@ impl DetachedSessionWindow {
                     .gap(px(4.))
                     .pr(px(4.))
                     .flex_shrink_0()
+                    .child(audio_controls)
                     .child(capture_menu_button(
                         SharedString::from(format!("det-screenshot-{id}")),
                         IconName::Camera,
