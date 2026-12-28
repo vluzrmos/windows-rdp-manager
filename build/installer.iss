@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.6.20"
+  #define MyAppVersion "1.6.21"
 #endif
 #ifndef MyBuildNumber
   #define MyBuildNumber "0"
