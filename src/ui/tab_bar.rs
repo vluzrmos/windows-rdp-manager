@@ -1,19 +1,22 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 
 use crate::platform::AppEvent;
 use crate::ui::app::{ActiveTab, RdpManagerApp};
 use crate::ui::rdp_session::status_badge_info;
-use crate::ui::theme;
+use crate::ui::theme::{self, Palette};
+use crate::ui::widgets::{CONTROL_RADIUS, glyph, icon};
+
+const TAB_HEIGHT: f32 = 30.;
 
 /// Aba "Conexões" e abas das sessões encaixadas, exibidas dentro da barra de título.
 pub fn render_tabs(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyElement {
+    let p = theme::palette(cx);
     let is_connections_active = matches!(app.active_tab, ActiveTab::Connections);
 
     div()
@@ -22,60 +25,15 @@ pub fn render_tabs(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyE
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
+        .gap(px(4.))
         .child(
-            div()
-                .id("tab-connections")
-                .h(px(28.))
+            tab("tab-connections", is_connections_active, &p)
                 .px(px(12.))
-                .rounded(px(6.))
-                .bg(if is_connections_active {
-                    rgb(theme::BG_SLATE_800).into()
-                } else {
-                    theme::color_alpha(theme::BG_SLATE_800, 0.25)
-                })
-                .hover(|s| {
-                    s.bg(if is_connections_active {
-                        rgb(theme::BG_SLATE_800).into()
-                    } else {
-                        theme::color_alpha(theme::BG_SLATE_800, 0.55)
-                    })
-                })
-                .border_1()
-                .border_color(if is_connections_active {
-                    rgb(theme::BLUE_500)
-                } else {
-                    rgb(theme::BORDER_SLATE_800)
-                })
-                .text_color(if is_connections_active {
-                    rgb(theme::TEXT_WHITE)
-                } else {
-                    rgb(theme::TEXT_SLATE_400)
-                })
-                .text_size(px(12.))
-                .font_weight(if is_connections_active {
-                    gpui_kit::FontWeight::SEMIBOLD
-                } else {
-                    gpui_kit::FontWeight::MEDIUM
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
                 .flex_shrink_0()
-                .cursor_pointer()
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.select_tab(ActiveTab::Connections, window, cx);
                 }))
-                .child(
-                    Icon::new(IconName::LayoutGrid)
-                        .size(px(13.))
-                        .text_color(if is_connections_active {
-                            rgb(theme::BLUE_400)
-                        } else {
-                            rgb(theme::TEXT_SLATE_400)
-                        }),
-                )
+                .child(icon(glyph::GRID, 14.))
                 .child("Conexões"),
         )
         .child(
@@ -86,20 +44,20 @@ pub fn render_tabs(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyE
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(4.))
                 .overflow_x_scroll()
                 .track_scroll(&app.tab_scroll)
                 .children(app.docked_tabs.iter().filter_map(|id| {
-                    let entity = app.sessions.get(id)?;
-                    let session = entity.read(cx);
-                    let is_active = matches!(&app.active_tab, ActiveTab::Session(active_id) if active_id == id);
-                    let (dot_color, status_label) = status_badge_info(&session.status, session.frame_size);
+                    let session = app.sessions.get(id)?.read(cx);
+                    let is_active =
+                        matches!(&app.active_tab, ActiveTab::Session(active) if active == id);
+                    let (dot_color, status_label) =
+                        status_badge_info(&session.status, session.frame_size, &p);
                     let details = SharedString::from(format!(
                         "{} • {}:{} • {}",
                         session.conn.name, session.conn.host, session.conn.port, status_label
                     ));
                     let group = SharedString::from(format!("rdp-tab-group-{id}"));
-                    let tab_id = id.clone();
                     let click_id = id.clone();
                     let undock_id = id.clone();
                     let close_id = id.clone();
@@ -118,116 +76,56 @@ pub fn render_tabs(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyE
                             el.absolute()
                                 .right(px(4.))
                                 .top(px(4.))
-                                .rounded(px(4.))
-                                .bg(rgb(theme::BG_SLATE_800))
+                                .rounded(px(CONTROL_RADIUS))
+                                .bg(p.flyout)
                                 .invisible()
                                 .group_hover(group.clone(), |s| s.visible())
                         })
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("tab-undock-{tab_id}")))
-                                .size(px(18.))
-                                .rounded(px(4.))
-                                .hover(|s| s.bg(rgb(theme::BG_SLATE_700)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink_0()
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Abrir em janela separada").build(window, cx)
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(move |_, _, _| {
-                                    let _ = tx_undock.try_send(AppEvent::UndockSession(undock_id.clone()));
-                                })
-                                .child(
-                                    Icon::new(IconName::ExternalLink)
-                                        .size(px(11.))
-                                        .text_color(rgb(theme::TEXT_SLATE_400)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("tab-close-{tab_id}")))
-                                .size(px(18.))
-                                .rounded(px(4.))
-                                .hover(|s| s.bg(theme::color_alpha(theme::ROSE_600, 0.3)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink_0()
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Desconectar e fechar aba").build(window, cx)
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(move |_, _, _| {
-                                    let _ = tx_close.try_send(AppEvent::CloseSession(close_id.clone()));
-                                })
-                                .child(
-                                    Icon::new(IconName::X)
-                                        .size(px(11.))
-                                        .text_color(rgb(theme::TEXT_SLATE_400)),
-                                ),
-                        );
+                        .child(tab_action(
+                            SharedString::from(format!("tab-undock-{id}")),
+                            glyph::OPEN_WINDOW,
+                            "Abrir em janela separada",
+                            &p,
+                            move |_, _, _| {
+                                let _ =
+                                    tx_undock.try_send(AppEvent::UndockSession(undock_id.clone()));
+                            },
+                        ))
+                        .child(tab_action(
+                            SharedString::from(format!("tab-close-{id}")),
+                            glyph::CLOSE,
+                            "Desconectar e fechar aba",
+                            &p,
+                            move |_, _, _| {
+                                let _ = tx_close.try_send(AppEvent::CloseSession(close_id.clone()));
+                            },
+                        ));
 
                     Some(
-                        div()
-                            .id(SharedString::from(format!("rdp-tab-{tab_id}")))
+                        tab(SharedString::from(format!("rdp-tab-{id}")), is_active, &p)
                             .group(group)
                             .relative()
-                            .h(px(28.))
-                            .min_w(px(if is_active { 130. } else { 72. }))
+                            .min_w(px(if is_active { 140. } else { 76. }))
                             .max_w(px(230.))
-                            .pl(px(10.))
-                            .pr(px(if is_active { 6. } else { 10. }))
-                            .rounded(px(6.))
-                            .bg(if is_active {
-                                rgb(theme::BG_SLATE_800).into()
-                            } else {
-                                theme::color_alpha(theme::BG_SLATE_800, 0.25)
+                            .pl(px(12.))
+                            .pr(px(if is_active { 4. } else { 12. }))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(details.clone()).build(window, cx)
                             })
-                            .hover(|s| {
-                                s.bg(if is_active {
-                                    rgb(theme::BG_SLATE_800).into()
-                                } else {
-                                    theme::color_alpha(theme::BG_SLATE_800, 0.55)
-                                })
-                            })
-                            .border_1()
-                            .border_color(if is_active {
-                                rgb(theme::BLUE_500)
-                            } else {
-                                rgb(theme::BORDER_SLATE_800)
-                            })
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .cursor_pointer()
-                            .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_tab(ActiveTab::Session(click_id.clone()), window, cx);
                             }))
-                            .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)).flex_shrink_0())
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(dot_color)
+                                    .flex_shrink_0(),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(12.))
-                                    .font_weight(if is_active {
-                                        gpui_kit::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui_kit::FontWeight::MEDIUM
-                                    })
-                                    .text_color(if is_active {
-                                        rgb(theme::TEXT_WHITE)
-                                    } else {
-                                        rgb(theme::TEXT_SLATE_300)
-                                    })
                                     .truncate()
                                     .child(session.conn.name.clone()),
                             )
@@ -235,5 +133,57 @@ pub fn render_tabs(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyE
                     )
                 })),
         )
+        .into_any_element()
+}
+
+fn tab(id: impl Into<ElementId>, active: bool, p: &Palette) -> Stateful<Div> {
+    let p = *p;
+    div()
+        .id(id)
+        .h(px(TAB_HEIGHT))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .text_xs()
+        .cursor_pointer()
+        .map(|el| {
+            if active {
+                el.bg(p.card)
+                    .border_color(p.stroke)
+                    .font_weight(FontWeight::SEMIBOLD)
+            } else {
+                el.border_color(p.stroke.opacity(0.))
+                    .text_color(p.muted)
+                    .hover(move |s| s.bg(p.control_hover).text_color(p.text))
+            }
+        })
+}
+
+fn tab_action(
+    id: SharedString,
+    glyph: &'static str,
+    label: &'static str,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let p = *p;
+    div()
+        .id(id)
+        .size(px(20.))
+        .rounded(px(CONTROL_RADIUS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .text_color(p.text)
+        .hover(move |s| s.bg(p.control_hover))
+        .active(move |s| s.bg(p.control_pressed))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .child(icon(glyph, 10.))
         .into_any_element()
 }

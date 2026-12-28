@@ -3,18 +3,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    Anchor, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Role, ScrollDelta, ScrollEvent,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, WeakEntity,
-    Window, canvas, deferred, div, img, px, rgb,
+    Window, anchored, canvas, deferred, div, img, px, rgb,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use zeroize::Zeroizing;
@@ -28,7 +27,10 @@ use crate::services::ironrdp_session::{
     keystroke_to_rdp_input, resolve_initial_desktop_size, spawn_session,
 };
 use crate::services::storage::StorageService;
-use crate::ui::theme;
+use crate::ui::theme::{self, Palette};
+use crate::ui::widgets::{
+    ButtonKind, COMPACT_HEIGHT, CONTROL_HEIGHT, CONTROL_RADIUS, button, glyph, icon, title,
+};
 
 const MAX_STALE_FRAMES: usize = 8;
 const ESTIMATED_PILL_WIDTH: f32 = 670.0;
@@ -1093,242 +1095,312 @@ impl RdpSession {
         cx.stop_propagation();
     }
 
-    /// Botões de som, volume e microfone. `prefix` distingue as barras em que eles aparecem.
-    pub fn render_audio_controls(&self, prefix: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// Volume e microfone. `prefix` distingue as barras em que eles aparecem.
+    fn render_audio_controls(&self, prefix: &str, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = |name: &str| SharedString::from(format!("{prefix}-{name}-{}", self.conn.id));
         let volume = self.audio.volume();
-        let silent = !self.sound_redirected || self.audio.is_muted() || volume == 0;
+        let muted = self.audio.is_muted();
+        let volume_glyph = if !self.sound_redirected || muted || volume == 0 {
+            glyph::VOLUME_MUTED
+        } else if volume < 50 {
+            glyph::VOLUME_LOW
+        } else {
+            glyph::VOLUME_HIGH
+        };
+        let volume_tooltip = if !self.sound_redirected {
+            "Som não redirecionado nesta conexão".to_string()
+        } else if muted {
+            "Som desativado".to_string()
+        } else {
+            format!("Volume: {volume}%")
+        };
         let mic_on = self.audio.is_microphone_enabled();
-        let menu_open = self.open_menu == Some(SessionMenuKind::Volume);
+        let menu_open = self.sound_redirected && self.open_menu == Some(SessionMenuKind::Volume);
+
+        let slider = menu_open.then(|| {
+            div()
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .text_sm()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Volume da sessão"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child(format!("{volume}%")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(tool_button(
+                            id("mute"),
+                            volume_glyph,
+                            if muted { "Ativar som" } else { "Desativar som" },
+                            ToolTone::Normal,
+                            p,
+                            cx.listener(|this, _, _, cx| this.toggle_sound(cx)),
+                        ))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Slider::new(&self.volume_slider)
+                                    .accessibility_label("Volume da sessão"),
+                            ),
+                        ),
+                )
+                .into_any_element()
+        });
 
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.))
+            .gap(px(2.))
             .flex_shrink_0()
-            .child(toolbar_icon_button(
-                id("sound"),
-                if silent {
-                    IconName::VolumeX
-                } else if volume < 50 {
-                    IconName::Volume1
-                } else {
-                    IconName::Volume2
-                },
-                if !self.sound_redirected {
-                    "Som não redirecionado nesta conexão"
-                } else if self.audio.is_muted() {
-                    "Ativar som"
-                } else {
-                    "Desativar som"
-                },
-                if self.sound_redirected && self.audio.is_muted() {
-                    ToolbarButtonTone::Danger
-                } else {
-                    ToolbarButtonTone::Normal
-                },
-                cx.listener(|this, _, _, cx| this.toggle_sound(cx)),
+            .child(tool_with_menu(
+                tool_button(
+                    id("volume"),
+                    volume_glyph,
+                    volume_tooltip,
+                    ToolTone::active(menu_open),
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        if this.sound_redirected {
+                            this.toggle_menu(SessionMenuKind::Volume, cx);
+                        } else {
+                            // Avisa por que não há som.
+                            this.toggle_sound(cx);
+                        }
+                    }),
+                ),
+                id("volume-menu"),
+                270.,
+                slider,
+                p,
             ))
-            .when(self.sound_redirected, |el| {
-                el.child(
-                    div()
-                        .relative()
-                        .child(toolbar_icon_button(
-                            id("volume"),
-                            IconName::SlidersHorizontal,
-                            format!("Volume: {volume}%"),
-                            if menu_open {
-                                ToolbarButtonTone::Active
-                            } else {
-                                ToolbarButtonTone::Normal
-                            },
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_menu(SessionMenuKind::Volume, cx);
-                            }),
-                        ))
-                        .when(menu_open, |el| {
-                            el.child(
-                                deferred(
-                                    div()
-                                        .id(id("volume-menu"))
-                                        .absolute()
-                                        .right(px(0.))
-                                        .top(px(28.))
-                                        .w(px(208.))
-                                        .px(px(14.))
-                                        .py(px(6.))
-                                        .rounded(px(8.))
-                                        .bg(rgb(theme::BG_SLATE_900))
-                                        .border_1()
-                                        .border_color(rgb(theme::BORDER_SLATE_700))
-                                        .shadow_lg()
-                                        .occlude()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(12.))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .child(
-                                            div().flex_1().min_w_0().child(
-                                                Slider::new(&self.volume_slider)
-                                                    .accessibility_label("Volume da sessão"),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(34.))
-                                                .flex_shrink_0()
-                                                .text_xs()
-                                                .text_right()
-                                                .text_color(rgb(theme::TEXT_SLATE_200))
-                                                .child(format!("{volume}%")),
-                                        ),
-                                )
-                                .with_priority(10),
-                            )
-                        }),
-                )
-            })
-            .child(toolbar_icon_button(
+            .child(tool_button(
                 id("mic"),
-                if mic_on { IconName::Mic } else { IconName::MicOff },
+                if mic_on { glyph::MIC } else { glyph::MIC_OFF },
                 if mic_on {
                     "Desativar microfone"
                 } else {
                     "Ativar microfone"
                 },
-                if mic_on {
-                    ToolbarButtonTone::Active
-                } else {
-                    ToolbarButtonTone::Normal
-                },
+                ToolTone::active(mic_on),
+                p,
                 cx.listener(|this, _, _, cx| this.toggle_microphone(cx)),
             ))
+            .into_any_element()
+    }
+
+    fn render_capture_tool(
+        &self,
+        prefix: &str,
+        kind: CaptureActionKind,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_recording = self.is_recording();
+        let (name, menu, tool_glyph, tooltip, tone, full_label, area_label) = match kind {
+            CaptureActionKind::Screenshot => (
+                "screenshot",
+                SessionMenuKind::Screenshot,
+                glyph::CAMERA,
+                "Capturar tela (PNG + área de transferência)",
+                ToolTone::Normal,
+                "Capturar tela inteira",
+                "Capturar área...",
+            ),
+            CaptureActionKind::Record if is_recording => (
+                "record",
+                SessionMenuKind::Record,
+                glyph::STOP,
+                "Parar gravação",
+                ToolTone::Danger,
+                "",
+                "",
+            ),
+            CaptureActionKind::Record => (
+                "record",
+                SessionMenuKind::Record,
+                glyph::VIDEO,
+                "Gravar vídeo",
+                ToolTone::Normal,
+                "Gravar tela inteira",
+                "Gravar área...",
+            ),
+        };
+        let id = |suffix: &str| {
+            SharedString::from(format!("{prefix}-{name}{suffix}-{}", self.conn.id))
+        };
+        let menu_open = self.open_menu == Some(menu)
+            && !(kind == CaptureActionKind::Record && is_recording);
+
+        let items = menu_open.then(|| {
+            menu_items(vec![
+                tool_menu_item(
+                    id("-full"),
+                    glyph::MONITOR,
+                    full_label,
+                    None,
+                    false,
+                    p,
+                    cx.listener(move |this, _, _, cx| this.capture(kind, cx)),
+                ),
+                tool_menu_item(
+                    id("-area"),
+                    glyph::CROP,
+                    area_label,
+                    None,
+                    false,
+                    p,
+                    cx.listener(move |this, _, _, cx| this.begin_region_selection(kind, cx)),
+                ),
+            ])
+        });
+        tool_with_menu(
+            tool_button(
+                id(""),
+                tool_glyph,
+                tooltip,
+                if menu_open { ToolTone::Active } else { tone },
+                p,
+                cx.listener(move |this, _, _, cx| this.toggle_menu(menu, cx)),
+            ),
+            id("-menu"),
+            220.,
+            items,
+            p,
+        )
+    }
+
+    /// Captura ou grava a sessão inteira.
+    fn capture(&mut self, kind: CaptureActionKind, cx: &mut Context<Self>) {
+        match kind {
+            CaptureActionKind::Screenshot => self.take_screenshot_with_region(None, cx),
+            CaptureActionKind::Record => self.start_recording_with_region(None, cx),
+        }
+    }
+
+    fn render_scaling_tool(&self, prefix: &str, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let id = |suffix: &str| {
+            SharedString::from(format!("{prefix}-scaling{suffix}-{}", self.conn.id))
+        };
+        let current = self.scaling_mode;
+        let menu_open = self.open_menu == Some(SessionMenuKind::Scaling);
+        let items = menu_open.then(|| {
+            menu_items(
+                ScalingMode::ALL
+                    .iter()
+                    .map(|&mode| {
+                        tool_menu_item(
+                            id(mode.label()),
+                            match mode {
+                                ScalingMode::RealScale => glyph::MONITOR,
+                                ScalingMode::FitWindow => glyph::FIT,
+                                ScalingMode::AutoResize => glyph::SYNC,
+                            },
+                            mode.label(),
+                            Some(mode.description()),
+                            mode == current,
+                            p,
+                            cx.listener(move |this, _, _, cx| this.set_scaling_mode(mode, cx)),
+                        )
+                    })
+                    .collect(),
+            )
+        });
+        tool_with_menu(
+            tool_button(
+                id(""),
+                glyph::FIT,
+                format!("Escala: {}", current.label()),
+                ToolTone::active(menu_open),
+                p,
+                cx.listener(|this, _, _, cx| this.toggle_menu(SessionMenuKind::Scaling, cx)),
+            ),
+            id("-menu"),
+            220.,
+            items,
+            p,
+        )
+    }
+
+    /// Ferramentas que agem sobre a sessão, iguais na aba, na janela separada e na tela cheia.
+    pub fn render_tools(&self, prefix: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = theme::palette(cx);
+        let is_disconnected = matches!(self.status, SessionStatus::Disconnected(_));
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .flex_shrink_0()
+            .child(self.render_audio_controls(prefix, &p, cx))
+            .child(tool_separator(&p))
+            .child(self.render_capture_tool(prefix, CaptureActionKind::Screenshot, &p, cx))
+            .child(self.render_capture_tool(prefix, CaptureActionKind::Record, &p, cx))
+            .child(self.render_scaling_tool(prefix, &p, cx))
+            .child(tool_separator(&p))
+            .when(is_disconnected, |el| {
+                el.child(tool_button(
+                    SharedString::from(format!("{prefix}-reconnect-{}", self.conn.id)),
+                    glyph::REFRESH,
+                    "Reconectar",
+                    ToolTone::Normal,
+                    &p,
+                    cx.listener(|this, _, _, cx| this.reconnect(cx)),
+                ))
+            })
             .into_any_element()
     }
 
     /// Botões da sessão encaixada, exibidos na barra de título do app.
     /// Desacoplar e fechar ficam na própria aba.
     pub fn render_docked_tools(&self, cx: &mut Context<Self>) -> AnyElement {
-        let conn_id = self.conn.id.clone();
-        let is_disconnected = matches!(self.status, SessionStatus::Disconnected(_));
-        let scaling_mode = self.scaling_mode;
-        let is_recording = self.is_recording();
-
+        let p = theme::palette(cx);
+        let id = self.conn.id.clone();
+        let tx = self.app_tx.clone();
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.))
+            .gap(px(2.))
             .flex_shrink_0()
-            .child(self.render_audio_controls("tab", cx))
-            .child(capture_menu_button(
-                SharedString::from(format!("screenshot-{conn_id}")),
-                IconName::Camera,
-                "Capturar tela (PNG + área de transferência)",
-                if self.open_menu == Some(SessionMenuKind::Screenshot) {
-                    ToolbarButtonTone::Active
-                } else {
-                    ToolbarButtonTone::Normal
+            .child(self.render_tools("tab", cx))
+            .child(tool_button(
+                SharedString::from(format!("fullscreen-{id}")),
+                glyph::FULLSCREEN,
+                "Tela cheia",
+                ToolTone::Normal,
+                &p,
+                move |_, _, _| {
+                    let _ = tx.try_send(AppEvent::ToggleSessionFullscreen(id.clone()));
                 },
-                self.open_menu == Some(SessionMenuKind::Screenshot),
-                "Tela inteira",
-                "Selecionar área...",
-                cx.listener(|this, _, _, cx| {
-                    this.toggle_menu(SessionMenuKind::Screenshot, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.take_screenshot_with_region(None, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.begin_region_selection(CaptureActionKind::Screenshot, cx);
-                }),
             ))
-            .child(capture_menu_button(
-                SharedString::from(format!("record-{conn_id}")),
-                if is_recording {
-                    IconName::CircleStop
-                } else {
-                    IconName::Video
-                },
-                if is_recording {
-                    "Parar gravação"
-                } else {
-                    "Gravar vídeo"
-                },
-                if is_recording {
-                    ToolbarButtonTone::Recording
-                } else if self.open_menu == Some(SessionMenuKind::Record) {
-                    ToolbarButtonTone::Active
-                } else {
-                    ToolbarButtonTone::Normal
-                },
-                !is_recording && self.open_menu == Some(SessionMenuKind::Record),
-                "Gravar tela inteira",
-                "Gravar área selecionada...",
-                cx.listener(|this, _, _, cx| {
-                    this.toggle_menu(SessionMenuKind::Record, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.start_recording_with_region(None, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.begin_region_selection(CaptureActionKind::Record, cx);
-                }),
-            ))
-            .child(scaling_menu_button(
-                SharedString::from(format!("scaling-{conn_id}")),
-                scaling_mode,
-                self.open_menu == Some(SessionMenuKind::Scaling),
-                cx.listener(|this, _, _, cx| {
-                    this.toggle_menu(SessionMenuKind::Scaling, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.set_scaling_mode(ScalingMode::RealScale, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.set_scaling_mode(ScalingMode::FitWindow, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.set_scaling_mode(ScalingMode::AutoResize, cx);
-                }),
-            ))
-            .when(is_disconnected, |el| {
-                el.child(toolbar_icon_button(
-                    SharedString::from(format!("reconnect-{conn_id}")),
-                    IconName::RefreshCw,
-                    "Reconectar",
-                    ToolbarButtonTone::Normal,
-                    cx.listener(|this, _, _, cx| {
-                        this.reconnect(cx);
-                    }),
-                ))
-            })
-            .child({
-                let id = conn_id.clone();
-                let tx = self.app_tx.clone();
-                toolbar_icon_button(
-                    SharedString::from(format!("fullscreen-{conn_id}")),
-                    IconName::Maximize2,
-                    "Tela cheia",
-                    ToolbarButtonTone::Normal,
-                    move |_, _, _| {
-                        let _ = tx.try_send(AppEvent::ToggleSessionFullscreen(id.clone()));
-                    },
-                )
-            })
             .into_any_element()
     }
 
     fn render_fullscreen_pill(&self, cx: &mut Context<Self>) -> AnyElement {
         let conn_id = self.conn.id.clone();
         let is_detached = self.is_detached;
-        let is_disconnected = matches!(self.status, SessionStatus::Disconnected(_));
-        let is_recording = self.is_recording();
-        let (dot_color, _) = status_badge_info(&self.status, self.frame_size);
+        let p = theme::palette(cx);
+        let (dot_color, _) = status_badge_info(&self.status, self.frame_size, &p);
         let addr_label = format!("{}:{}", self.conn.host, self.conn.port);
         let tx_fs = self.app_tx.clone();
         let tx_dock = self.app_tx.clone();
@@ -1357,7 +1429,7 @@ impl RdpSession {
         div()
             .id(SharedString::from(format!("fs-pill-{conn_id}")))
             .absolute()
-            .top(px(4.))
+            .top(px(0.))
             .left(px(0.))
             .right(px(0.))
             .flex()
@@ -1367,20 +1439,22 @@ impl RdpSession {
                     .id(SharedString::from(format!("fs-pill-body-{conn_id}")))
                     .relative()
                     .left(px(clamped_offset))
-                    .when(!is_dragging, |el| el.opacity(0.65).hover(|s| s.opacity(1.0)))
-                    .when(is_dragging, |el| el.opacity(1.0))
-                    .h(px(32.))
-                    .pl(px(10.))
-                    .pr(px(8.))
-                    .rounded(px(8.))
-                    .bg(theme::color_alpha(theme::BG_SLATE_900, 0.94))
+                    .when(!is_dragging && self.open_menu.is_none(), |el| {
+                        el.opacity(0.85).hover(|s| s.opacity(1.0))
+                    })
+                    .h(px(36.))
+                    .pl(px(12.))
+                    .pr(px(4.))
+                    .rounded_b(px(8.))
+                    .bg(p.flyout)
+                    .text_color(p.text)
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SLATE_700))
+                    .border_color(p.stroke)
                     .shadow_lg()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(4.))
                     .on_hover(cx.listener(|this, hovered: &bool, window, _| {
                         this.current_hwnd = window_control::hwnd_from_window(window);
                         this.pill_hovered = *hovered;
@@ -1398,7 +1472,7 @@ impl RdpSession {
                     .child(
                         div()
                             .id(SharedString::from(format!("fs-drag-{conn_id}")))
-                            .h(px(24.))
+                            .h_full()
                             .pr(px(6.))
                             .flex()
                             .flex_row()
@@ -1422,141 +1496,56 @@ impl RdpSession {
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .line_height(px(11.))
-                                    .whitespace_nowrap()
-                                    .text_color(rgb(theme::TEXT_SLATE_500))
-                                    .child("⋮⋮"),
-                            )
-                            .child(
-                                div()
-                                    .size(px(7.))
+                                    .size(px(8.))
                                     .rounded_full()
-                                    .bg(rgb(dot_color))
+                                    .bg(dot_color)
                                     .flex_shrink_0(),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .line_height(px(11.))
+                                    .text_xs()
                                     .whitespace_nowrap()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT_WHITE))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .child(self.conn.name.clone()),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .line_height(px(11.))
+                                    .text_xs()
                                     .whitespace_nowrap()
-                                    .text_color(rgb(theme::TEXT_SLATE_400))
+                                    .text_color(p.muted)
                                     .child(addr_label),
                             ),
                     )
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(16.))
-                            .bg(rgb(theme::BORDER_SLATE_700)),
-                    )
-                    .child(self.render_audio_controls("fs", cx))
-                    .child(capture_menu_button(
-                        SharedString::from(format!("fs-screenshot-{conn_id}")),
-                        IconName::Camera,
-                        "Capturar tela (PNG + área de transferência)",
-                        if self.open_menu == Some(SessionMenuKind::Screenshot) {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
-                        self.open_menu == Some(SessionMenuKind::Screenshot),
-                        "Tela inteira",
-                        "Selecionar área...",
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_menu(SessionMenuKind::Screenshot, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.take_screenshot_with_region(None, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.begin_region_selection(CaptureActionKind::Screenshot, cx);
-                        }),
-                    ))
-                    .child(capture_menu_button(
-                        SharedString::from(format!("fs-record-{conn_id}")),
-                        if is_recording {
-                            IconName::CircleStop
-                        } else {
-                            IconName::Video
-                        },
-                        if is_recording {
-                            "Parar gravação"
-                        } else {
-                            "Gravar vídeo"
-                        },
-                        if is_recording {
-                            ToolbarButtonTone::Recording
-                        } else if self.open_menu == Some(SessionMenuKind::Record) {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
-                        !is_recording && self.open_menu == Some(SessionMenuKind::Record),
-                        "Gravar tela inteira",
-                        "Gravar área selecionada...",
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_menu(SessionMenuKind::Record, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.start_recording_with_region(None, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.begin_region_selection(CaptureActionKind::Record, cx);
-                        }),
-                    ))
-                    .when(is_disconnected, |el| {
-                        el.child(toolbar_icon_button(
-                            SharedString::from(format!("fs-reconnect-{conn_id}")),
-                            IconName::RefreshCw,
-                            "Reconectar",
-                            ToolbarButtonTone::Normal,
-                            cx.listener(|this, _, _, cx| {
-                                this.reconnect(cx);
-                            }),
-                        ))
-                    })
-                    .child(toolbar_icon_button(
+                    .child(self.render_tools("fs", cx))
+                    .child(tool_button(
                         SharedString::from(format!("fs-min-{conn_id}")),
-                        IconName::Minus,
+                        glyph::MINIMIZE,
                         "Minimizar janela",
-                        ToolbarButtonTone::Normal,
+                        ToolTone::Normal,
+                        &p,
                         move |_, window, cx| {
                             keyboard_hook::clear_capture_for_session(&id_min);
                             window.minimize_window();
                             cx.stop_propagation();
                         },
                     ))
-                    .child(toolbar_icon_button(
+                    .child(tool_button(
                         SharedString::from(format!("fs-exit-{conn_id}")),
-                        IconName::Minimize2,
+                        glyph::EXIT_FULLSCREEN,
                         "Sair da tela cheia",
-                        ToolbarButtonTone::Normal,
+                        ToolTone::Normal,
+                        &p,
                         move |_, _, _| {
                             let _ = tx_fs.try_send(AppEvent::ToggleSessionFullscreen(id_fs.clone()));
                         },
                     ))
                     .when(is_detached, |el| {
-                        el.child(toolbar_icon_button(
+                        el.child(tool_button(
                             SharedString::from(format!("fs-redock-{conn_id}")),
-                            IconName::ArrowDownLeft,
+                            glyph::DOCK,
                             "Voltar para aba",
-                            ToolbarButtonTone::Normal,
+                            ToolTone::Normal,
+                            &p,
                             move |_, _, _| {
                                 let _ = tx_dock.try_send(AppEvent::RedockSession(id_dock.clone()));
                             },
@@ -1564,11 +1553,12 @@ impl RdpSession {
                     })
                     .child({
                         let id = id_close;
-                        toolbar_icon_button(
+                        tool_button(
                             SharedString::from(format!("fs-close-{id}")),
-                            IconName::X,
+                            glyph::CLOSE,
                             "Desconectar e fechar sessão",
-                            ToolbarButtonTone::Danger,
+                            ToolTone::Normal,
+                            &p,
                             move |_, _, _| {
                                 let _ = tx_close.try_send(AppEvent::CloseSession(id.clone()));
                             },
@@ -1621,6 +1611,7 @@ impl RdpSession {
         }
 
         let conn_id = self.conn.id.clone();
+        let p = theme::palette(cx);
         let conn_name = self.conn.name.clone();
         let conn_host = format!("{}:{}", self.conn.host, self.conn.port);
         let status = self.status.clone();
@@ -1665,7 +1656,6 @@ impl RdpSession {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BG_SLATE_950))
             .child(
                 div()
                     .relative()
@@ -1823,11 +1813,12 @@ impl RdpSession {
                     })
                     .when(matches!(status, SessionStatus::Connecting) && !has_frame, |el| {
                         el.child(render_overlay_card(
-                            IconName::Monitor,
-                            theme::BLUE_400,
-                            format!("Conectando a {conn_name}..."),
-                            format!("Estabelecendo sessão IronRDP em {conn_host}"),
+                            glyph::MONITOR,
+                            p.accent,
+                            format!("Conectando a {conn_name}"),
+                            conn_host,
                             None,
+                            &p,
                         ))
                     })
                     .when_some(
@@ -1838,84 +1829,56 @@ impl RdpSession {
                         |el, reason| {
                             let is_error = !reason.contains("usuário")
                                 && !reason.contains("encerrada");
-                            let reconnect_id = conn_id.clone();
                             let close_id = conn_id.clone();
                             let tx_close = self.app_tx.clone();
+                            let actions = div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    button(
+                                        SharedString::from(format!("overlay-reconnect-{conn_id}")),
+                                        ButtonKind::Accent,
+                                        Some(glyph::REFRESH),
+                                        "Reconectar",
+                                        CONTROL_HEIGHT,
+                                        &p,
+                                    )
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        // O teclado volta para a sessão quando este cartão some.
+                                        window.focus(&this.focus_handle, cx);
+                                        this.reconnect(cx);
+                                    })),
+                                )
+                                .child(
+                                    button(
+                                        SharedString::from(format!("overlay-close-{close_id}")),
+                                        ButtonKind::Subtle,
+                                        None,
+                                        "Fechar",
+                                        CONTROL_HEIGHT,
+                                        &p,
+                                    )
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, _, _| {
+                                        let _ = tx_close
+                                            .try_send(AppEvent::CloseSession(close_id.clone()));
+                                    }),
+                                )
+                                .into_any_element();
                             el.child(render_overlay_card(
-                                IconName::Monitor,
-                                if is_error { theme::ROSE_400 } else { theme::AMBER_400 },
-                                format!("Sessão encerrada — {conn_name}"),
-                                reason,
-                                Some(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(10.))
-                                        .mt(px(4.))
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "overlay-reconnect-{reconnect_id}"
-                                                )))
-                                                .h(px(34.))
-                                                .px(px(14.))
-                                                .rounded(px(6.))
-                                                .bg(rgb(theme::BLUE_600))
-                                                .hover(|s| s.bg(rgb(theme::BLUE_500)))
-                                                .text_color(rgb(theme::TEXT_WHITE))
-                                                .text_size(px(12.))
-                                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .cursor_pointer()
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.reconnect(cx);
-                                                }))
-                                                .child(
-                                                    Icon::new(IconName::RefreshCw)
-                                                        .size(px(13.))
-                                                        .text_color(rgb(theme::TEXT_WHITE)),
-                                                )
-                                                .child("Reconectar"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "overlay-close-{close_id}"
-                                                )))
-                                                .h(px(34.))
-                                                .px(px(14.))
-                                                .rounded(px(6.))
-                                                .bg(rgb(theme::BG_SLATE_800))
-                                                .hover(|s| s.bg(rgb(theme::BG_SLATE_700)))
-                                                .border_1()
-                                                .border_color(rgb(theme::BORDER_SLATE_700))
-                                                .text_color(rgb(theme::TEXT_SLATE_200))
-                                                .text_size(px(12.))
-                                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .cursor_pointer()
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                })
-                                                .on_click(move |_, _, _| {
-                                                    let _ = tx_close.try_send(
-                                                        AppEvent::CloseSession(close_id.clone()),
-                                                    );
-                                                })
-                                                .child("Fechar aba"),
-                                        )
-                                        .into_any_element(),
-                                ),
+                                glyph::WARNING,
+                                if is_error { p.danger } else { p.warning },
+                                "Sessão encerrada".to_string(),
+                                format!("{conn_name}: {reason}"),
+                                Some(actions),
+                                &p,
                             ))
                         },
                     )
@@ -1939,45 +1902,29 @@ impl RdpSession {
                                 .absolute()
                                 .bottom(px(14.))
                                 .right(px(14.))
-                                .px(px(12.))
-                                .py(px(7.))
+                                .max_w(px(460.))
+                                .px(px(14.))
+                                .py(px(10.))
                                 .rounded(px(8.))
-                                .bg(if is_err {
-                                    theme::color_alpha(theme::ROSE_950, 0.94)
-                                } else {
-                                    theme::color_alpha(theme::BG_SLATE_900, 0.94)
-                                })
+                                .bg(p.flyout)
                                 .border_1()
-                                .border_color(if is_err {
-                                    rgb(theme::ROSE_500)
-                                } else {
-                                    rgb(theme::EMERALD_400)
-                                })
+                                .border_color(p.stroke)
                                 .shadow_lg()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.))
-                                .text_xs()
-                                .text_color(if is_err {
-                                    rgb(theme::ROSE_300)
-                                } else {
-                                    rgb(theme::TEXT_SLATE_100)
-                                })
+                                .gap(px(10.))
+                                .text_sm()
+                                .text_color(p.text)
                                 .child(
-                                    Icon::new(if is_err {
-                                        IconName::CircleAlert
-                                    } else {
-                                        IconName::Check
-                                    })
-                                    .size(px(13.))
-                                    .text_color(if is_err {
-                                        rgb(theme::ROSE_400)
-                                    } else {
-                                        rgb(theme::EMERALD_400)
-                                    }),
+                                    div()
+                                        .text_color(if is_err { p.danger } else { p.success })
+                                        .child(icon(
+                                            if is_err { glyph::WARNING } else { glyph::CHECK },
+                                            16.,
+                                        )),
                                 )
-                                .child(msg),
+                                .child(div().min_w_0().child(msg)),
                         )
                     }),
             )
@@ -1988,7 +1935,7 @@ impl RdpSession {
     /// exatamente qual área está sendo gravada.
     fn render_recording_region_frame(&self, region: CaptureRegion) -> Option<AnyElement> {
         let (left, top, width, height) = self.remote_region_to_viewport_rect(region)?;
-        let border = theme::color_alpha(theme::ROSE_500, 0.85);
+        let border = theme::color_alpha(theme::DANGER_FILL, 0.9);
         let t = 2.0_f32;
         Some(
             div()
@@ -2027,6 +1974,7 @@ impl RdpSession {
         let bounds = self.canvas_bounds.get();
         let vw = f32::from(bounds.size.width).max(1.0);
         let vh = f32::from(bounds.size.height).max(1.0);
+        let p = theme::palette(cx);
         let mask_bg = theme::color_alpha(0x000000, 0.48);
 
         let rect_opt = sel.anchor_local.zip(sel.current_local).map(|(a, b)| {
@@ -2088,7 +2036,7 @@ impl RdpSession {
                             .w(px(w.max(1.0)))
                             .h(px(h.max(1.0)))
                             .border_2()
-                            .border_color(rgb(theme::BLUE_400)),
+                            .border_color(p.accent),
                     )
                     // Badge com dimensões reais no servidor remoto
                     .when_some(remote_dims, |el, r| {
@@ -2099,13 +2047,13 @@ impl RdpSession {
                                 .top(px(badge_y))
                                 .px(px(6.))
                                 .py(px(2.))
-                                .rounded(px(4.))
-                                .bg(theme::color_alpha(theme::BG_SLATE_950, 0.9))
+                                .rounded(px(CONTROL_RADIUS))
+                                .bg(p.flyout)
                                 .border_1()
-                                .border_color(rgb(theme::BLUE_500))
-                                .text_size(px(10.))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme::TEXT_WHITE))
+                                .border_color(p.stroke)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
                                 .child(format!("{} × {}", r.width, r.height)),
                         )
                     })
@@ -2121,12 +2069,14 @@ impl RdpSession {
                     .justify_center()
                     .child(
                         div()
-                            .px(px(12.))
+                            .pl(px(14.))
+                            .pr(px(6.))
                             .py(px(6.))
                             .rounded(px(8.))
-                            .bg(theme::color_alpha(theme::BG_SLATE_900, 0.95))
+                            .bg(p.flyout)
+                            .text_color(p.text)
                             .border_1()
-                            .border_color(rgb(theme::BORDER_SLATE_700))
+                            .border_color(p.stroke)
                             .shadow_lg()
                             .flex()
                             .flex_row()
@@ -2135,65 +2085,45 @@ impl RdpSession {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
+                            .child(icon(
+                                match action {
+                                    CaptureActionKind::Screenshot => glyph::CAMERA,
+                                    CaptureActionKind::Record => glyph::VIDEO,
+                                },
+                                16.,
+                            ))
+                            .child(div().text_sm().child(mode_label))
                             .child(
-                                Icon::new(match action {
-                                    CaptureActionKind::Screenshot => IconName::Camera,
-                                    CaptureActionKind::Record => IconName::Video,
+                                button(
+                                    SharedString::from(format!("sel-full-{conn_id}")),
+                                    ButtonKind::Standard,
+                                    None,
+                                    "Tela inteira",
+                                    COMPACT_HEIGHT,
+                                    &p,
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
                                 })
-                                .size(px(13.))
-                                .text_color(rgb(theme::BLUE_400)),
+                                .on_click(cx.listener(move |this, _, _, cx| this.capture(action, cx))),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme::TEXT_SLATE_100))
-                                    .child(mode_label),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("sel-full-{conn_id}")))
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded(px(5.))
-                                    .bg(rgb(theme::BLUE_600))
-                                    .hover(|s| s.bg(rgb(theme::BLUE_500)))
-                                    .text_size(px(11.))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::TEXT_WHITE))
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| match action {
-                                        CaptureActionKind::Screenshot => {
-                                            this.take_screenshot_with_region(None, cx);
-                                        }
-                                        CaptureActionKind::Record => {
-                                            this.start_recording_with_region(None, cx);
-                                        }
-                                    }))
-                                    .child("Tela inteira"),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("sel-cancel-{conn_id}")))
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded(px(5.))
-                                    .bg(rgb(theme::BG_SLATE_800))
-                                    .hover(|s| s.bg(rgb(theme::BG_SLATE_700)))
-                                    .border_1()
-                                    .border_color(rgb(theme::BORDER_SLATE_700))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme::TEXT_SLATE_200))
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_region_selection(cx);
-                                    }))
-                                    .child("Cancelar"),
+                                button(
+                                    SharedString::from(format!("sel-cancel-{conn_id}")),
+                                    ButtonKind::Subtle,
+                                    None,
+                                    "Cancelar",
+                                    COMPACT_HEIGHT,
+                                    &p,
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_region_selection(cx);
+                                })),
                             ),
                     ),
             )
@@ -2228,389 +2158,233 @@ fn is_modifier_key_name(key_lower: &str) -> bool {
     )
 }
 
-pub(crate) fn status_badge_info(status: &SessionStatus, frame_size: (u32, u32)) -> (u32, String) {
+pub(crate) fn status_badge_info(
+    status: &SessionStatus,
+    frame_size: (u32, u32),
+    p: &Palette,
+) -> (Hsla, String) {
     match status {
-        SessionStatus::Connecting => (theme::AMBER_400, "Conectando...".to_string()),
-        SessionStatus::Connected => {
-            if frame_size.0 > 0 && frame_size.1 > 0 {
-                (
-                    theme::EMERALD_400,
-                    format!("Conectado • {}×{}", frame_size.0, frame_size.1),
-                )
-            } else {
-                (theme::EMERALD_400, "Conectado".to_string())
-            }
-        }
-        SessionStatus::Disconnected(_) => (theme::ROSE_400, "Desconectado".to_string()),
+        SessionStatus::Connecting => (p.warning, "Conectando...".to_string()),
+        SessionStatus::Connected if frame_size.0 > 0 && frame_size.1 > 0 => (
+            p.success,
+            format!("Conectado • {}×{}", frame_size.0, frame_size.1),
+        ),
+        SessionStatus::Connected => (p.success, "Conectado".to_string()),
+        SessionStatus::Disconnected(_) => (p.danger, "Desconectado".to_string()),
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolbarButtonTone {
+pub enum ToolTone {
     Normal,
     Active,
     Danger,
-    Recording,
 }
 
-pub fn toolbar_icon_button(
-    id: SharedString,
-    icon: IconName,
-    tooltip: impl Into<SharedString>,
-    tone: ToolbarButtonTone,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    let tip: SharedString = tooltip.into();
-    let (bg, hover_bg, border, icon_color) = match tone {
-        ToolbarButtonTone::Normal => (
-            rgb(theme::BG_SLATE_800).into(),
-            rgb(theme::BG_SLATE_700).into(),
-            rgb(theme::BORDER_SLATE_700),
-            rgb(theme::TEXT_SLATE_300),
-        ),
-        ToolbarButtonTone::Active => (
-            theme::color_alpha(theme::BLUE_600, 0.25),
-            theme::color_alpha(theme::BLUE_600, 0.35),
-            rgb(theme::BLUE_500),
-            rgb(theme::BLUE_300),
-        ),
-        ToolbarButtonTone::Danger => (
-            theme::color_alpha(theme::ROSE_600, 0.16),
-            theme::color_alpha(theme::ROSE_600, 0.30),
-            theme::color_alpha(theme::ROSE_500, 0.35).into(),
-            rgb(theme::ROSE_300),
-        ),
-        ToolbarButtonTone::Recording => (
-            theme::color_alpha(theme::RED_600, 0.32),
-            theme::color_alpha(theme::RED_600, 0.45),
-            rgb(theme::ROSE_500),
-            rgb(theme::ROSE_400),
-        ),
-    };
+impl ToolTone {
+    fn active(active: bool) -> Self {
+        if active { Self::Active } else { Self::Normal }
+    }
+}
 
+/// Botão das barras da sessão. Não recebe foco, para o teclado continuar no computador remoto.
+pub fn tool_button(
+    id: SharedString,
+    glyph: &'static str,
+    tooltip: impl Into<SharedString>,
+    tone: ToolTone,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let p = *p;
+    let tip: SharedString = tooltip.into();
+    let active = tone == ToolTone::Active;
     div()
         .id(id)
-        .w(px(28.))
-        .h(px(24.))
-        .rounded(px(5.))
-        .bg(bg)
-        .hover(move |s| s.bg(hover_bg))
-        .border_1()
-        .border_color(border)
+        .size(px(COMPACT_HEIGHT))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(if active {
+            p.stroke
+        } else {
+            p.stroke.opacity(0.)
+        })
+        .when(active, |el| el.bg(p.control_hover))
+        .text_color(if tone == ToolTone::Danger {
+            p.danger
+        } else {
+            p.text
+        })
         .cursor_pointer()
+        .hover(move |s| s.bg(p.control_hover))
+        .active(move |s| s.bg(p.control_pressed))
+        .role(Role::Button)
+        .aria_label(tip.clone())
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(on_click)
-        .child(Icon::new(icon).size(px(13.)).text_color(icon_color))
+        .child(icon(glyph, 14.))
         .into_any_element()
 }
 
-/// Botão de ícone da barra de sessão com mini-menu flutuante ("Selecionar área..." / "Tela inteira").
-#[allow(clippy::too_many_arguments)]
-pub fn capture_menu_button(
-    id: SharedString,
-    icon: IconName,
-    tooltip: impl Into<SharedString>,
-    tone: ToolbarButtonTone,
-    menu_open: bool,
-    full_label: &'static str,
-    area_label: &'static str,
-    on_toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-    on_full: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-    on_area: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    let menu_id = SharedString::from(format!("{id}-menu"));
-    let area_id = SharedString::from(format!("{id}-area"));
-    let full_id = SharedString::from(format!("{id}-full"));
+fn tool_separator(p: &Palette) -> AnyElement {
+    div()
+        .w(px(1.))
+        .h(px(16.))
+        .mx(px(4.))
+        .flex_shrink_0()
+        .bg(p.stroke)
+        .into_any_element()
+}
 
+/// Botão com um painel flutuante logo abaixo, quando houver `content`.
+fn tool_with_menu(
+    trigger: AnyElement,
+    menu_id: SharedString,
+    width: f32,
+    content: Option<AnyElement>,
+    p: &Palette,
+) -> AnyElement {
+    let p = *p;
     div()
         .relative()
-        .child(toolbar_icon_button(id, icon, tooltip, tone, on_toggle))
-        .when(menu_open, move |el| {
+        .child(trigger)
+        .when_some(content, move |el, content| {
             el.child(
-                deferred(
-                    div()
-                        .id(menu_id)
-                        .absolute()
-                        .right(px(0.))
-                        .top(px(28.))
-                        .w(px(188.))
-                        .py(px(4.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme::BG_SLATE_900))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER_SLATE_700))
-                        .shadow_lg()
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .child(
-                            div()
-                                .id(area_id)
-                                .px(px(10.))
-                                .py(px(7.))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_xs()
-                                .text_color(rgb(theme::TEXT_SLATE_200))
-                                .hover(|s| {
-                                    s.bg(rgb(theme::BG_SLATE_800))
-                                        .text_color(rgb(theme::TEXT_WHITE))
-                                })
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(on_area)
-                                .child(
-                                    Icon::new(IconName::ScanSquare)
-                                        .size(px(13.))
-                                        .text_color(rgb(theme::BLUE_400)),
-                                )
-                                .child(area_label),
-                        )
-                        .child(
-                            div()
-                                .id(full_id)
-                                .px(px(10.))
-                                .py(px(7.))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_xs()
-                                .text_color(rgb(theme::TEXT_SLATE_200))
-                                .hover(|s| {
-                                    s.bg(rgb(theme::BG_SLATE_800))
-                                        .text_color(rgb(theme::TEXT_WHITE))
-                                })
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(on_full)
-                                .child(
-                                    Icon::new(IconName::Maximize)
-                                        .size(px(13.))
-                                        .text_color(rgb(theme::TEXT_SLATE_400)),
-                                )
-                                .child(full_label),
-                        ),
-                )
-                .with_priority(10),
-            )
-        })
-        .into_any_element()
-}
-
-/// Botão de ícone da barra de sessão com dropdown dos 3 modos de escalonamento
-/// (`Escala real`, `Ajustar à Janela`, `Ajuste Automático`) e tooltips explicativos ao passar o mouse.
-#[allow(clippy::too_many_arguments)]
-pub fn scaling_menu_button(
-    id: SharedString,
-    current: ScalingMode,
-    menu_open: bool,
-    on_toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-    on_real_scale: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-    on_fit_window: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-    on_auto_resize: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    let menu_id = SharedString::from(format!("{id}-menu"));
-    let real_id = SharedString::from(format!("{id}-real"));
-    let fit_id = SharedString::from(format!("{id}-fit"));
-    let auto_id = SharedString::from(format!("{id}-auto"));
-    let tone = if menu_open || current != ScalingMode::RealScale {
-        ToolbarButtonTone::Active
-    } else {
-        ToolbarButtonTone::Normal
-    };
-    let button_tooltip = SharedString::from(format!("Escala: {}", current.label()));
-
-    fn scaling_item(
-        item_id: SharedString,
-        icon: IconName,
-        mode: ScalingMode,
-        selected: bool,
-        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-    ) -> AnyElement {
-        div()
-            .id(item_id)
-            .px(px(10.))
-            .py(px(7.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .text_xs()
-            .text_color(rgb(if selected {
-                theme::TEXT_WHITE
-            } else {
-                theme::TEXT_SLATE_200
-            }))
-            .when(selected, |s| s.bg(theme::color_alpha(theme::BLUE_600, 0.18)))
-            .hover(|s| {
-                s.bg(rgb(theme::BG_SLATE_800))
-                    .text_color(rgb(theme::TEXT_WHITE))
-            })
-            .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(mode.description()).build(window, cx))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(on_click)
-            .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
+                    .absolute()
+                    .right_0()
+                    .top(px(COMPACT_HEIGHT + 8.))
                     .child(
-                        Icon::new(icon)
-                            .size(px(13.))
-                            .text_color(rgb(if selected {
-                                theme::BLUE_400
-                            } else {
-                                theme::TEXT_SLATE_400
-                            })),
-                    )
-                    .child(mode.label()),
-            )
-            .when(selected, |el| {
-                el.child(
-                    Icon::new(IconName::Check)
-                        .size(px(12.))
-                        .text_color(rgb(theme::BLUE_400)),
-                )
-            })
-            .into_any_element()
-    }
-
-    div()
-        .relative()
-        .child(toolbar_icon_button(
-            id,
-            IconName::Monitor,
-            button_tooltip,
-            tone,
-            on_toggle,
-        ))
-        .when(menu_open, move |el| {
-            el.child(
-                deferred(
-                    div()
-                        .id(menu_id)
-                        .absolute()
-                        .right(px(0.))
-                        .top(px(28.))
-                        .w(px(208.))
-                        .py(px(4.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme::BG_SLATE_900))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER_SLATE_700))
-                        .shadow_lg()
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .child(scaling_item(
-                            real_id,
-                            IconName::Square,
-                            ScalingMode::RealScale,
-                            current == ScalingMode::RealScale,
-                            on_real_scale,
-                        ))
-                        .child(scaling_item(
-                            fit_id,
-                            IconName::Maximize,
-                            ScalingMode::FitWindow,
-                            current == ScalingMode::FitWindow,
-                            on_fit_window,
-                        ))
-                        .child(scaling_item(
-                            auto_id,
-                            IconName::Monitor,
-                            ScalingMode::AutoResize,
-                            current == ScalingMode::AutoResize,
-                            on_auto_resize,
-                        )),
-                )
-                .with_priority(10),
+                        deferred(
+                            anchored()
+                                .anchor(Anchor::TopRight)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(
+                                    div()
+                                        .id(menu_id)
+                                        .w(px(width))
+                                        .bg(p.flyout)
+                                        .text_color(p.text)
+                                        .border_1()
+                                        .border_color(p.stroke)
+                                        .rounded(px(8.))
+                                        .shadow_lg()
+                                        .occlude()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(content),
+                                ),
+                        )
+                        .with_priority(10),
+                    ),
             )
         })
         .into_any_element()
 }
 
+fn menu_items(items: Vec<AnyElement>) -> AnyElement {
+    div()
+        .p(px(4.))
+        .flex()
+        .flex_col()
+        .children(items)
+        .into_any_element()
+}
+
+fn tool_menu_item(
+    id: SharedString,
+    item_glyph: &'static str,
+    label: &'static str,
+    tooltip: Option<&'static str>,
+    selected: bool,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let p = *p;
+    div()
+        .id(id)
+        .w_full()
+        .h(px(34.))
+        .px(px(11.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(CONTROL_RADIUS))
+        .text_sm()
+        .cursor_pointer()
+        .hover(move |s| s.bg(p.control_hover))
+        .active(move |s| s.bg(p.control_pressed))
+        .when_some(tooltip, |el, tooltip| {
+            el.tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .child(icon(item_glyph, 14.))
+        .child(div().flex_1().min_w_0().child(label))
+        .when(selected, |el| {
+            el.child(
+                div()
+                    .text_color(p.accent)
+                    .child(icon(glyph::CHECK, 12.)),
+            )
+        })
+        .into_any_element()
+}
+
+/// Cartão sobre a área da sessão, enquanto conecta ou depois que ela termina.
 fn render_overlay_card(
-    icon: IconName,
-    icon_color: u32,
-    title: String,
-    subtitle: String,
+    card_glyph: &'static str,
+    color: Hsla,
+    heading: String,
+    message: String,
     actions: Option<AnyElement>,
+    p: &Palette,
 ) -> AnyElement {
     div()
         .absolute()
         .inset_0()
-        .bg(theme::color_alpha(theme::BG_SHELL, 0.82))
+        .bg(theme::color_alpha(0x000000, 0.55))
         .flex()
         .items_center()
         .justify_center()
         .p(px(24.))
         .child(
             div()
-                .max_w(px(460.))
-                .w_full()
+                .w(px(420.))
+                .max_w_full()
                 .p(px(24.))
-                .rounded(px(12.))
-                .bg(rgb(theme::BG_CARD))
+                .rounded(px(8.))
+                .bg(p.dialog())
+                .text_color(p.text)
                 .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_700))
-                .shadow_xl()
+                .border_color(p.stroke)
+                .shadow_lg()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap(px(10.))
+                .gap(px(20.))
                 .child(
                     div()
-                        .size(px(44.))
-                        .rounded(px(10.))
-                        .bg(theme::color_alpha(icon_color, 0.14))
-                        .border_1()
-                        .border_color(theme::color_alpha(icon_color, 0.35))
                         .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(icon).size(px(22.)).text_color(rgb(icon_color))),
+                        .flex_row()
+                        .items_start()
+                        .gap(px(16.))
+                        .child(div().text_color(color).child(icon(card_glyph, 28.)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(title(heading))
+                                .child(div().text_sm().text_color(p.muted).child(message)),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme::TEXT_WHITE))
-                        .text_center()
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme::TEXT_SLATE_400))
-                        .text_center()
-                        .child(subtitle),
-                )
-                .when_some(actions, |el, act| el.child(act)),
+                .children(actions),
         )
         .into_any_element()
 }

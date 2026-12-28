@@ -14,7 +14,7 @@ use windows_rdp_manager::services::ensure_tls_crypto_provider;
 use windows_rdp_manager::services::storage::StorageService;
 use windows_rdp_manager::ui::actions::bind_keys;
 use windows_rdp_manager::ui::app::RdpManagerApp;
-use windows_rdp_manager::ui::theme::apply_dark_theme;
+use windows_rdp_manager::ui::theme;
 use windows_rdp_manager::ui::window_size::{
     MAIN_MIN_SIZE, opening_bounds, opening_size, to_gpui_size,
 };
@@ -38,7 +38,7 @@ fn main() {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_dark_theme(cx);
+            theme::apply_system_theme(cx);
             bind_keys(cx);
 
             let tray = TrayController::new(event_tx.clone(), &initial_connections).ok();
@@ -57,6 +57,7 @@ fn main() {
                 window_min_size: Some(to_gpui_size(MAIN_MIN_SIZE)),
                 show: !cli.hidden,
                 focus: !cli.hidden,
+                window_background: theme::window_background(cx),
                 // Título nativo da janela (Alt+Tab, barra de tarefas). A barra
                 // de título é desenhada pelo app, mas o HWND precisa do texto.
                 titlebar: Some(TitlebarOptions {

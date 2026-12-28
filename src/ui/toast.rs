@@ -1,6 +1,7 @@
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px, rgb};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 
-use crate::ui::theme;
+use crate::ui::theme::Palette;
+use crate::ui::widgets::{CARD_RADIUS, glyph, icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -16,27 +17,32 @@ pub struct ToastMessage {
     pub kind: ToastKind,
 }
 
-pub fn render_toast(toast: &ToastMessage) -> AnyElement {
-    let (bg, border, text_color) = match toast.kind {
-        ToastKind::Success => (theme::EMERALD_950, theme::EMERALD_800, 0x6ee7b7),
-        ToastKind::Error => (theme::ROSE_950, theme::ROSE_800, theme::ROSE_300),
-        ToastKind::Info => (theme::BG_SLATE_900, theme::BORDER_SLATE_700, theme::TEXT_SLATE_200),
+pub fn render_toast(toast: &ToastMessage, p: &Palette) -> AnyElement {
+    let (glyph, color) = match toast.kind {
+        ToastKind::Success => (glyph::CHECK, p.success),
+        ToastKind::Error => (glyph::WARNING, p.danger),
+        ToastKind::Info => (glyph::INFO, p.accent),
     };
 
     div()
         .absolute()
-        .bottom(px(20.))
-        .right(px(20.))
+        .bottom(px(24.))
+        .right(px(24.))
+        .max_w(px(420.))
         .px(px(16.))
-        .py(px(10.))
-        .rounded(px(12.))
-        .bg(rgb(bg))
+        .py(px(12.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(CARD_RADIUS))
+        .bg(p.flyout)
         .border_1()
-        .border_color(rgb(border))
+        .border_color(p.stroke)
         .shadow_lg()
-        .text_xs()
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
-        .text_color(rgb(text_color))
-        .child(toast.text.clone())
+        .text_sm()
+        .text_color(p.text)
+        .child(div().text_color(color).child(icon(glyph, 16.)))
+        .child(div().min_w_0().child(toast.text.clone()))
         .into_any_element()
 }

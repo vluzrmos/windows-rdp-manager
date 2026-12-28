@@ -1,111 +1,137 @@
 use chrono::{DateTime, Local};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, img, px, rgb,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, img, px,
 };
 
 use crate::build_info;
 use crate::platform::window_control::{self, REPOSITORY_URL};
 use crate::services::updater::UpdateStatus;
 use crate::ui::app::RdpManagerApp;
-use crate::ui::modals::{modal_backdrop, modal_header};
+use crate::ui::modals::{
+    NoticeKind, action_button, modal_backdrop, modal_footer, modal_header, notice, rows_card,
+};
 use crate::ui::theme;
 use crate::ui::title_bar::app_icon_image;
+use crate::ui::widgets::{ButtonKind, glyph};
 
 const AUTHOR: &str = "Vagner Luz do Carmo";
+const LICENSE_URL: &str = "https://github.com/vluzrmos/windows-rdp-manager/blob/main/LICENSE.md";
 
 pub fn render_about_modal(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyElement {
+    let p = theme::palette(cx);
     let version = build_info::APP_VERSION;
     let version_label = match build_info::build_number() {
-        Some(n) => format!("v{version} (build {n})"),
-        None => format!("v{version} (desenvolvimento)"),
+        Some(n) => format!("{version} (build {n})"),
+        None => format!("{version} (desenvolvimento)"),
     };
-
     let date_label = build_info::build_date()
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| {
-            let local: DateTime<Local> = dt.into();
-            local.format("%d/%m/%Y %H:%M").to_string()
-        })
-        .unwrap_or_else(|| "—".to_string());
+        .map_or_else(
+            || "—".to_string(),
+            |date| {
+                date.with_timezone(&Local)
+                    .format("%d/%m/%Y %H:%M")
+                    .to_string()
+            },
+        );
 
     let header = modal_header(
         "about-close",
-        IconName::Info,
-        theme::BLUE_400,
-        theme::BLUE_500,
-        theme::BLUE_500,
-        "Sobre",
-        None,
+        Some(img(app_icon_image()).size(px(48.)).into_any_element()),
+        "Windows RDP Manager",
+        "Gerenciador de conexões RDP",
         None,
         cx.listener(|this, _, _, cx| {
             this.is_about_open = false;
             cx.notify();
         }),
+        &p,
     );
 
+    let row = |label: &'static str, value: AnyElement| {
+        div()
+            .w_full()
+            .min_h(px(44.))
+            .px(px(16.))
+            .py(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .text_sm()
+            .child(label)
+            .child(value)
+            .into_any_element()
+    };
+    let text = |value: SharedString| div().text_color(p.muted).child(value).into_any_element();
+
+    let (status, action) = update_state(&app.update_status);
     let body = div()
-        .p(px(24.))
+        .px(px(24.))
         .flex()
         .flex_col()
-        .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.))
-                .child(img(app_icon_image()).w(px(48.)).h(px(48.)).flex_shrink_0())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .text_color(rgb(theme::TEXT_WHITE))
-                                .child("Windows RDP Manager"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme::TEXT_SLATE_400))
-                                .child("Gerenciador de perfis e conexões RDP para Windows"),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .bg(rgb(theme::BG_SLATE_900))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_800))
-                .rounded(px(8.))
-                .flex()
-                .flex_col()
-                .child(info_row(IconName::Info, "Autor", AUTHOR.to_string(), false))
-                .child(info_row(IconName::Activity, "Versão", version_label, true))
-                .child(info_row(IconName::Clock, "Data do build", date_label, true))
-                .child(link_row(
-                    "about-github",
-                    IconName::Folder,
-                    "GitHub",
-                    "vluzrmos/windows-rdp-manager",
-                    REPOSITORY_URL,
-                ))
-                .child(link_row(
-                    "about-license",
-                    IconName::Shield,
+        .gap(px(12.))
+        .child(rows_card(
+            vec![
+                row("Versão", text(version_label.into())),
+                row("Data do build", text(date_label.into())),
+                row(
                     "Licença",
-                    "MIT",
-                    "https://github.com/vluzrmos/windows-rdp-manager/blob/main/LICENSE.md",
-                )),
-        )
-        .child(render_about_update_bar(app, cx))
+                    div()
+                        .id("about-license")
+                        .text_color(p.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_click(|_, _, _| window_control::open_external_url(LICENSE_URL))
+                        .child("MIT")
+                        .into_any_element(),
+                ),
+                row("Autor", text(AUTHOR.into())),
+            ],
+            &p,
+        ))
+        .children(status.map(|(kind, message)| notice(kind, message, &p)))
         .into_any_element();
+
+    let footer = modal_footer(
+        vec![
+            action_button(
+                "about-github",
+                ButtonKind::Accent,
+                Some(glyph::OPEN_WINDOW),
+                "Abrir no GitHub",
+                false,
+                |_, _, _| window_control::open_external_url(REPOSITORY_URL),
+                &p,
+            ),
+            action_button(
+                "about-check-update",
+                ButtonKind::Standard,
+                Some(match action {
+                    UpdateAction::Open(_) => glyph::DOWNLOAD,
+                    _ => glyph::REFRESH,
+                }),
+                match action {
+                    UpdateAction::Check => "Verificar atualizações",
+                    UpdateAction::Open(label) | UpdateAction::Wait(label) => label,
+                },
+                matches!(action, UpdateAction::Wait(_)),
+                cx.listener(move |this, _, _, cx| {
+                    if matches!(action, UpdateAction::Open(_)) {
+                        this.is_about_open = false;
+                        this.is_update_modal_open = true;
+                        cx.notify();
+                    } else {
+                        this.check_for_updates(true, cx);
+                    }
+                }),
+                &p,
+            ),
+        ],
+        None,
+    );
 
     modal_backdrop(
         "about-backdrop",
@@ -117,211 +143,63 @@ pub fn render_about_modal(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) 
         header,
         None,
         body,
-        div().into_any_element(),
+        footer.into_any_element(),
+        &p,
     )
 }
 
-fn info_row(icon: IconName, label: &str, value: String, border_top: bool) -> AnyElement {
-    let el = div()
-        .px(px(12.))
-        .py(px(8.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .text_xs()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .child(Icon::new(icon).size(px(14.)))
-                .child(label.to_string()),
-        )
-        .child(div().text_color(rgb(theme::TEXT_SLATE_200)).child(value));
-    if border_top {
-        el.border_t_1()
-            .border_color(rgb(theme::BORDER_SLATE_800))
-            .into_any_element()
-    } else {
-        el.into_any_element()
-    }
+#[derive(Clone, Copy)]
+enum UpdateAction {
+    Check,
+    Open(&'static str),
+    Wait(&'static str),
 }
 
-fn link_row(
-    id: &'static str,
-    icon: IconName,
-    label: &str,
-    link_text: &str,
-    url: &'static str,
-) -> AnyElement {
-    div()
-        .px(px(12.))
-        .py(px(8.))
-        .border_t_1()
-        .border_color(rgb(theme::BORDER_SLATE_800))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .text_xs()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .child(Icon::new(icon).size(px(14.)))
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .id(id)
-                .text_color(rgb(theme::BLUE_400))
-                .hover(|s| s.text_color(rgb(theme::BLUE_300)))
-                .cursor_pointer()
-                .on_click(move |_, _, _| {
-                    window_control::open_external_url(url);
-                })
-                .child(link_text.to_string()),
-        )
-        .into_any_element()
-}
-
-fn render_about_update_bar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyElement {
-    let (status_text, status_color, btn_label, btn_disabled, open_modal_on_click) =
-        match &app.update_status {
-            UpdateStatus::Checking => (
-                "Verificando atualizações...".to_string(),
-                theme::BLUE_400,
-                "Verificando...",
-                true,
-                false,
-            ),
-            UpdateStatus::UpToDate => (
+fn update_state(status: &UpdateStatus) -> (Option<(NoticeKind, String)>, UpdateAction) {
+    match status {
+        UpdateStatus::Idle => (None, UpdateAction::Check),
+        UpdateStatus::Checking => (None, UpdateAction::Wait("Verificando...")),
+        UpdateStatus::UpToDate => (
+            Some((
+                NoticeKind::Success,
                 "Você está usando a versão mais recente.".to_string(),
-                theme::EMERALD_400,
-                "Verificar novamente",
-                false,
-                false,
-            ),
-            UpdateStatus::Available(rel) => (
-                format!("Nova versão disponível: v{}", rel.version),
-                theme::EMERALD_400,
-                "Ver atualização",
-                false,
-                true,
-            ),
-            UpdateStatus::Downloading { release, .. } => (
-                format!("Baixando v{}...", release.version),
-                theme::BLUE_400,
-                "Ver progresso",
-                false,
-                true,
-            ),
-            UpdateStatus::ReadyToInstall { release, .. } => (
-                format!("Atualização v{} pronta para instalar.", release.version),
-                theme::EMERALD_400,
-                "Instalar agora",
-                false,
-                true,
-            ),
-            UpdateStatus::Installing(rel) => (
-                format!("Instalando v{}...", rel.version),
-                theme::EMERALD_400,
-                "Instalando...",
-                true,
-                false,
-            ),
-            UpdateStatus::Error(err) => (
-                format!("Erro ao verificar: {err}"),
-                theme::ROSE_400,
-                "Tentar novamente",
-                false,
-                false,
-            ),
-            UpdateStatus::Idle => (
-                "Verificar novos releases no GitHub".to_string(),
-                theme::TEXT_SLATE_400,
-                "Verificar atualizações",
-                false,
-                false,
-            ),
-        };
-
-    div()
-        .w_full()
-        .p(px(12.))
-        .rounded(px(8.))
-        .bg(rgb(theme::BG_SLATE_900))
-        .border_1()
-        .border_color(rgb(theme::BORDER_SLATE_800))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.))
-                .text_color(rgb(status_color))
-                .child(status_text),
-        )
-        .child(
-            div()
-                .id("about-check-update")
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .bg(rgb(theme::BG_SLATE_800))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_700))
-                .text_size(px(11.))
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(rgb(if btn_disabled {
-                    theme::TEXT_SLATE_500
-                } else {
-                    theme::TEXT_SLATE_200
-                }))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.))
-                .flex_shrink_0()
-                .when(!btn_disabled, |s| {
-                    s.cursor_pointer().hover(|h| {
-                        h.bg(rgb(theme::BG_SLATE_700))
-                            .text_color(rgb(theme::TEXT_WHITE))
-                    })
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if btn_disabled {
-                        return;
-                    }
-                    if open_modal_on_click {
-                        this.is_about_open = false;
-                        this.is_update_modal_open = true;
-                        cx.notify();
-                    } else {
-                        this.check_for_updates(true, cx);
-                    }
-                }))
-                .child(
-                    Icon::new(if open_modal_on_click {
-                        IconName::Download
-                    } else {
-                        IconName::RefreshCw
-                    })
-                    .size(px(12.)),
-                )
-                .child(btn_label),
-        )
-        .into_any_element()
+            )),
+            UpdateAction::Check,
+        ),
+        UpdateStatus::Available(release) => (
+            Some((
+                NoticeKind::Info,
+                format!("Versão {} disponível.", release.version),
+            )),
+            UpdateAction::Open("Ver atualização"),
+        ),
+        UpdateStatus::Downloading { release, .. } => (
+            Some((
+                NoticeKind::Info,
+                format!("Baixando a versão {}...", release.version),
+            )),
+            UpdateAction::Open("Ver progresso"),
+        ),
+        UpdateStatus::ReadyToInstall { release, .. } => (
+            Some((
+                NoticeKind::Success,
+                format!("Versão {} pronta para instalar.", release.version),
+            )),
+            UpdateAction::Open("Instalar agora"),
+        ),
+        UpdateStatus::Installing(release) => (
+            Some((
+                NoticeKind::Info,
+                format!("Instalando a versão {}...", release.version),
+            )),
+            UpdateAction::Wait("Instalando..."),
+        ),
+        UpdateStatus::Error(error) => (
+            Some((
+                NoticeKind::Error,
+                format!("Não foi possível verificar: {error}"),
+            )),
+            UpdateAction::Check,
+        ),
+    }
 }

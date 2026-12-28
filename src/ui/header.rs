@@ -1,330 +1,334 @@
 use std::collections::BTreeSet;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, rgb,
+    AnyElement, Context, Div, ElementId, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::ui::app::{RdpManagerApp, ViewMode};
-use crate::ui::theme;
+use crate::ui::app::{GROUP_ALL, GROUP_FAVORITES, RdpManagerApp, ViewMode};
+use crate::ui::sidebar::SIDEBAR_WIDTH;
+use crate::ui::theme::{self, Palette};
+use crate::ui::widgets::{
+    ButtonKind, CONTROL_HEIGHT, CONTROL_RADIUS, button, control, glyph, icon, icon_button,
+    key_caps, title,
+};
 
-pub fn render_header(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> AnyElement {
-    let available_tags: Vec<String> = app
+pub const CONTENT_PADDING: f32 = 24.;
+/// Etiquetas mostradas antes do botão "+N".
+const COLLAPSED_TAGS: usize = 8;
+
+/// Largura útil da área de conexões.
+pub fn content_width(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - 2. * CONTENT_PADDING
+}
+
+pub fn render_header(
+    app: &RdpManagerApp,
+    window: &Window,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    let p = theme::palette(cx);
+    // Em janelas estreitas a busca ganha uma linha própria, em vez de espremer o título.
+    let stacked = content_width(window) < 860.;
+    let heading = match app.selected_group.as_str() {
+        GROUP_ALL => "Todas as conexões".to_string(),
+        GROUP_FAVORITES => "Favoritos".to_string(),
+        group => group.to_string(),
+    };
+
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(CONTENT_PADDING))
+        .pt(px(12.))
+        .pb(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(title(heading).truncate())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .truncate()
+                                .child(summary(app)),
+                        ),
+                )
+                .when(!stacked, |el| {
+                    el.child(div().w(px(300.)).child(render_search(app, &p, cx)))
+                })
+                .when(!app.settings.disable_ping_status, |el| {
+                    let checking = app.is_checking_ping;
+                    el.child(
+                        icon_button(
+                            "refresh-ping-btn",
+                            ButtonKind::Standard,
+                            glyph::REFRESH,
+                            CONTROL_HEIGHT,
+                            &p,
+                        )
+                        .when(checking, |s| s.text_color(p.accent))
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(if checking {
+                                "Verificando status..."
+                            } else {
+                                "Atualizar status (F5)"
+                            })
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.is_checking_ping {
+                                this.trigger_batch_ping(cx);
+                            }
+                        })),
+                    )
+                })
+                .child({
+                    let docked = app.settings.always_dock_connections;
+                    icon_button(
+                        "dock-mode-btn",
+                        ButtonKind::Standard,
+                        glyph::DOCK,
+                        CONTROL_HEIGHT,
+                        &p,
+                    )
+                    .when(docked, |s| s.border_color(p.accent).text_color(p.accent))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if docked {
+                            "Modo encaixado ativo: toda nova conexão abre em aba"
+                        } else {
+                            "Modo encaixado: abrir toda nova conexão em aba"
+                        })
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_always_dock_connections(cx);
+                    }))
+                })
+                .child(render_view_switch(app, &p, cx))
+                .child(
+                    button(
+                        "new-connection-btn",
+                        ButtonKind::Accent,
+                        Some(glyph::ADD),
+                        "Nova conexão",
+                        CONTROL_HEIGHT,
+                        &p,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_new_connection_modal(window, cx);
+                    })),
+                ),
+        )
+        .when(stacked, |el| el.child(render_search(app, &p, cx)))
+        .children(render_tags(app, &p, cx))
+        .into_any_element()
+}
+
+fn summary(app: &RdpManagerApp) -> String {
+    if app.settings.disable_ping_status {
+        let count = app.connections.len();
+        return if count == 1 {
+            "1 conexão".to_string()
+        } else {
+            format!("{count} conexões")
+        };
+    }
+    let (mut online, mut offline) = (0usize, 0usize);
+    for conn in app.connections.iter().filter(|c| !c.is_inactive) {
+        match app.ping_result(conn) {
+            Some(ping) if ping.online => online += 1,
+            Some(_) => offline += 1,
+            None => {}
+        }
+    }
+    format!("{online} online · {offline} offline")
+}
+
+fn render_search(app: &RdpManagerApp, p: &Palette, cx: &mut Context<RdpManagerApp>) -> AnyElement {
+    div()
+        .w_full()
+        .h(px(CONTROL_HEIGHT))
+        .flex()
+        .flex_row()
+        .items_center()
+        .pl(px(10.))
+        .pr(px(6.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(p.control)
+        .border_1()
+        .border_color(p.stroke)
+        .child(div().text_color(p.muted).child(icon(glyph::SEARCH, 14.)))
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(&app.search_input)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(if app.search_query.is_empty() {
+            key_caps(&["Ctrl", "K"], p)
+        } else {
+            icon_button("clear-search", ButtonKind::Subtle, glyph::CLEAR, 22., p)
+                .tooltip(|window, cx| Tooltip::new("Limpar busca").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.search_query.clear();
+                    this.search_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    cx.notify();
+                }))
+                .into_any_element()
+        })
+        .into_any_element()
+}
+
+fn render_view_switch(
+    app: &RdpManagerApp,
+    p: &Palette,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    let option = |id: &'static str, glyph: &'static str, tooltip: &'static str, mode: ViewMode| {
+        icon_button(id, ButtonKind::Subtle, glyph, CONTROL_HEIGHT - 2., p)
+            .when(app.view_mode == mode, |s| {
+                s.bg(p.control_hover).text_color(p.accent)
+            })
+            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.view_mode = mode;
+                cx.notify();
+            }))
+    };
+
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .rounded(px(CONTROL_RADIUS))
+        .bg(p.control)
+        .border_1()
+        .border_color(p.stroke)
+        .child(option(
+            "view-grid-btn",
+            glyph::GRID,
+            "Visualização em grade",
+            ViewMode::Grid,
+        ))
+        .child(option(
+            "view-list-btn",
+            glyph::LIST,
+            "Visualização em lista",
+            ViewMode::List,
+        ))
+        .into_any_element()
+}
+
+fn render_tags(
+    app: &RdpManagerApp,
+    p: &Palette,
+    cx: &mut Context<RdpManagerApp>,
+) -> Option<AnyElement> {
+    let mut tags: Vec<String> = app
         .connections
         .iter()
         .flat_map(|c| c.tags.iter().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    if tags.is_empty() {
+        return None;
+    }
 
-    let search_has_text = !app.search_query.is_empty();
+    let mut hidden = 0;
+    if !app.show_all_tags && tags.len() > COLLAPSED_TAGS + 1 {
+        // A etiqueta selecionada nunca fica escondida no "+N".
+        let selected = app
+            .selected_tag
+            .as_ref()
+            .and_then(|tag| tags.iter().position(|t| t == tag));
+        if let Some(position) = selected
+            && position >= COLLAPSED_TAGS
+        {
+            tags.swap(COLLAPSED_TAGS - 1, position);
+        }
+        hidden = tags.len() - COLLAPSED_TAGS;
+        tags.truncate(COLLAPSED_TAGS);
+    }
 
-    div()
-        .h(px(64.))
-        .w_full()
-        .px(px(24.))
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(theme::color_alpha(theme::BORDER_SLATE_800, 0.85))
-        .bg(theme::color_alpha(theme::BG_TITLEBAR, 0.55))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(16.))
-        // Search Box
-        .child(
-            div()
-                .flex_1()
-                .max_w(px(440.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(8.))
-                .bg(theme::color_alpha(theme::BG_SLATE_900, 0.9))
-                .border_1()
-                .border_color(theme::color_alpha(theme::BORDER_SLATE_700, 0.65))
-                .child(
-                    Icon::new(IconName::Search)
-                        .size(px(15.))
-                        .text_color(rgb(theme::TEXT_SLATE_400)),
-                )
-                .child(
-                    div().flex_1().child(
-                        Input::new(&app.search_input)
-                            .appearance(false)
-                            .bordered(false),
-                    ),
-                )
-                .child(if search_has_text {
-                    div()
-                        .id("clear-search")
-                        .cursor_pointer()
-                        .p(px(2.))
-                        .text_color(rgb(theme::TEXT_SLATE_400))
-                        .hover(|s| s.text_color(rgb(theme::TEXT_WHITE)))
-                        .tooltip(|window, cx| Tooltip::new("Limpar busca").build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.search_query.clear();
-                            this.search_input
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                            cx.notify();
-                        }))
-                        .child(Icon::new(IconName::X).size(px(14.)))
-                        .into_any_element()
-                } else {
-                    div()
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(rgb(theme::BG_SLATE_800))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER_SLATE_700))
-                        .text_size(px(10.))
-                        .text_color(rgb(theme::TEXT_SLATE_400))
-                        .child("Ctrl K")
-                        .into_any_element()
-                }),
-        )
-        // Tag chips
-        .when(!available_tags.is_empty(), |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .overflow_hidden()
-                    .max_w(px(320.))
-                    .when(app.selected_tag.is_some(), |d| {
-                        d.child(
-                            div()
-                                .id("clear-tag")
-                                .px(px(8.))
-                                .py(px(2.))
-                                .rounded(px(9999.))
-                                .bg(rgb(theme::BG_SLATE_800))
-                                .text_color(rgb(theme::TEXT_SLATE_300))
-                                .text_size(px(11.))
-                                .cursor_pointer()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.))
-                                .hover(|s| s.bg(rgb(theme::BG_SLATE_700)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.selected_tag = None;
-                                    cx.notify();
-                                }))
-                                .child("Todas tags")
-                                .child(Icon::new(IconName::X).size(px(11.))),
-                        )
-                    })
-                    .children(available_tags.into_iter().enumerate().map(|(idx, tag)| {
-                        let is_selected = app.selected_tag.as_deref() == Some(tag.as_str());
-                        let tag_click = tag.clone();
-                        div()
-                            .id(("header-tag", idx))
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(9999.))
-                            .text_size(px(11.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .when(is_selected, |s| {
-                                s.bg(rgb(theme::BLUE_600))
-                                    .text_color(rgb(theme::TEXT_WHITE))
-                            })
-                            .when(!is_selected, |s| {
-                                s.bg(rgb(theme::BG_SLATE_900))
-                                    .border_1()
-                                    .border_color(rgb(theme::BORDER_SLATE_800))
-                                    .text_color(rgb(theme::TEXT_SLATE_400))
-                                    .hover(|h| h.text_color(rgb(theme::TEXT_SLATE_200)))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.selected_tag.as_deref() == Some(tag_click.as_str()) {
-                                    this.selected_tag = None;
-                                } else {
-                                    this.selected_tag = Some(tag_click.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .child(format!("#{tag}"))
-                    })),
-            )
+    let chips: Vec<AnyElement> = tags
+        .into_iter()
+        .enumerate()
+        .map(|(idx, tag)| {
+            let active = app.selected_tag.as_deref() == Some(tag.as_str());
+            tag_chip(("header-tag", idx), tag.clone(), active, p)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_tag(&tag);
+                    cx.notify();
+                }))
+                .into_any_element()
         })
-        // Right Action Controls
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .flex_shrink_0()
-                .when(!app.settings.disable_ping_status, |el| {
-                    let checking = app.is_checking_ping;
-                    el.child(
-                        div()
-                            .id("refresh-ping-btn")
-                            .p(px(8.))
-                            .rounded(px(8.))
-                            .bg(rgb(theme::BG_SLATE_900))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER_SLATE_800))
-                            .text_color(rgb(if checking {
-                                theme::BLUE_400
-                            } else {
-                                theme::TEXT_SLATE_300
-                            }))
-                            .when(!checking, |s| {
-                                s.cursor_pointer().hover(|h| {
-                                    h.bg(rgb(theme::BG_SLATE_800))
-                                        .text_color(rgb(theme::TEXT_WHITE))
-                                })
-                            })
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if checking {
-                                    "Verificando status..."
-                                } else {
-                                    "Atualizar status (F5)"
-                                })
-                                .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.is_checking_ping {
-                                    this.trigger_batch_ping(cx);
-                                }
-                            }))
-                            .child(Icon::new(IconName::RefreshCw).size(px(15.))),
-                    )
-                })
-                // Modo encaixado global
-                .child({
-                    let docked = app.settings.always_dock_connections;
-                    div()
-                        .id("dock-mode-btn")
-                        .p(px(8.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .cursor_pointer()
-                        .when(docked, |s| {
-                            s.bg(theme::color_alpha(theme::BLUE_600, 0.25))
-                                .border_color(rgb(theme::BLUE_500))
-                                .text_color(rgb(theme::BLUE_300))
-                                .hover(|h| h.bg(theme::color_alpha(theme::BLUE_600, 0.4)))
-                        })
-                        .when(!docked, |s| {
-                            s.bg(rgb(theme::BG_SLATE_900))
-                                .border_color(rgb(theme::BORDER_SLATE_800))
-                                .text_color(rgb(theme::TEXT_SLATE_300))
-                                .hover(|h| {
-                                    h.bg(rgb(theme::BG_SLATE_800))
-                                        .text_color(rgb(theme::TEXT_WHITE))
-                                })
-                        })
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(if docked {
-                                "Modo encaixado ativo: toda nova conexão abre em aba"
-                            } else {
-                                "Modo encaixado: abrir toda nova conexão em aba"
-                            })
-                            .build(window, cx)
+        .collect();
+
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(
+                tag_chip("clear-tag", "Todas as tags", app.selected_tag.is_none(), p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.selected_tag = None;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .children(chips)
+            .when(hidden > 0, |el| {
+                el.child(
+                    tag_chip("more-tags", format!("+{hidden}"), false, p)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Mostrar todas as tags").build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_always_dock_connections(cx);
-                        }))
-                        .child(Icon::new(IconName::PanelTop).size(px(15.)))
-                })
-                // View Mode Toggle
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .p(px(2.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme::BG_SLATE_900))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER_SLATE_800))
-                        .child(view_toggle_btn(
-                            "view-grid-btn",
-                            IconName::LayoutGrid,
-                            "Visualização em grade",
-                            app.view_mode == ViewMode::Grid,
-                            cx.listener(|this, _, _, cx| {
-                                this.view_mode = ViewMode::Grid;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(view_toggle_btn(
-                            "view-list-btn",
-                            IconName::List,
-                            "Visualização em lista",
-                            app.view_mode == ViewMode::List,
-                            cx.listener(|this, _, _, cx| {
-                                this.view_mode = ViewMode::List;
-                                cx.notify();
-                            }),
-                        )),
+                            this.show_all_tags = true;
+                            cx.notify();
+                        })),
                 )
-                // New Connection CTA
-                .child(
-                    div()
-                        .id("new-connection-btn")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(14.))
-                        .py(px(7.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme::BLUE_600))
-                        .hover(|s| s.bg(rgb(theme::BLUE_500)))
-                        .text_color(rgb(theme::TEXT_WHITE))
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_connection_modal(window, cx);
-                        }))
-                        .child(Icon::new(IconName::Plus).size(px(15.)))
-                        .child("Nova Conexão"),
-                ),
-        )
-        .into_any_element()
+            })
+            .into_any_element(),
+    )
 }
 
-fn view_toggle_btn(
-    id: &'static str,
-    icon: IconName,
-    tooltip: &'static str,
+fn tag_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .p(px(6.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .when(active, |s| {
-            s.bg(rgb(theme::BG_SLATE_800))
-                .text_color(rgb(theme::BLUE_400))
-        })
-        .when(!active, |s| {
-            s.text_color(rgb(theme::TEXT_SLATE_400))
-                .hover(|h| h.text_color(rgb(theme::TEXT_SLATE_200)))
-        })
-        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
-        .on_click(on_click)
-        .child(Icon::new(icon).size(px(15.)))
-        .into_any_element()
+    p: &Palette,
+) -> Stateful<Div> {
+    let kind = if active {
+        ButtonKind::Accent
+    } else {
+        ButtonKind::Standard
+    };
+    control(id, kind, p)
+        .h(px(26.))
+        .max_w(px(220.))
+        .px(px(12.))
+        .rounded(px(13.))
+        .text_xs()
+        .child(div().truncate().child(label.into()))
 }

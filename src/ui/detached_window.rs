@@ -1,21 +1,16 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    WindowControlArea, div, px, rgb,
+    WindowControlArea, div, img, px,
 };
 
-use crate::models::ScalingMode;
-use crate::platform::{AppEvent, window_control};
-use crate::services::ironrdp_session::SessionStatus;
-use crate::ui::rdp_session::{
-    CaptureActionKind, RdpSession, SessionMenuKind, ToolbarButtonTone, capture_menu_button,
-    scaling_menu_button, toolbar_icon_button,
-};
+use crate::platform::AppEvent;
+use crate::ui::rdp_session::{RdpSession, ToolTone, status_badge_info, tool_button};
 use crate::ui::theme;
+use crate::ui::title_bar::{TITLE_BAR_HEIGHT, caption_buttons, small_app_icon_image};
+use crate::ui::widgets::glyph;
 
 /// Native window title for a detached session (shown in Alt+Tab / taskbar).
 pub fn session_window_title(conn: &crate::models::RdpConnection) -> String {
@@ -51,7 +46,9 @@ impl DetachedSessionWindow {
         window.on_window_should_close(cx, move |_, cx| {
             let _ = weak_self.update(cx, |win, _| {
                 if !win.reattaching {
-                    let _ = win.app_tx.try_send(AppEvent::CloseSession(win.session_id.clone()));
+                    let _ = win
+                        .app_tx
+                        .try_send(AppEvent::CloseSession(win.session_id.clone()));
                 }
             });
             true
@@ -119,177 +116,69 @@ impl DetachedSessionWindow {
     }
 
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let audio_controls = self
-            .session
-            .update(cx, |s, cx| s.render_audio_controls("det", cx));
+        let p = theme::palette(cx);
+        let tools = self.session.update(cx, |s, cx| s.render_tools("det", cx));
         let session = self.session.read(cx);
         let name = session.conn.name.clone();
-        let host_label = format!("{}:{}", session.conn.host, session.conn.port);
-        let dot_color = match &session.status {
-            SessionStatus::Connecting => theme::AMBER_400,
-            SessionStatus::Connected => theme::EMERALD_400,
-            SessionStatus::Disconnected(_) => theme::ROSE_400,
-        };
-        let is_disconnected = matches!(session.status, SessionStatus::Disconnected(_));
-        let scaling_mode = session.scaling_mode;
-        let is_recording = session.is_recording();
-        let open_menu = session.open_menu;
-        let is_max = window_control::hwnd_from_window(window)
-            .map(window_control::is_window_maximized)
-            .unwrap_or(false);
+        let (dot_color, status_label) = status_badge_info(&session.status, session.frame_size, &p);
+        let details = SharedString::from(format!(
+            "{}:{} • {status_label}",
+            session.conn.host, session.conn.port
+        ));
         let id = self.session_id.clone();
 
         div()
-            .h(px(34.))
+            .h(px(TITLE_BAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
-            .bg(rgb(theme::BG_TITLEBAR))
-            .border_b_1()
-            .border_color(rgb(theme::BORDER_SLATE_800))
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
             .child(
                 div()
+                    .id("det-drag-region")
                     .window_control_area(WindowControlArea::Drag)
                     .h_full()
                     .flex_1()
                     .min_w_0()
-                    .px(px(12.))
+                    .px(px(16.))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.))
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(dot_color)).flex_shrink_0())
+                    .gap(px(10.))
+                    .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
+                    .child(img(small_app_icon_image()).size(px(18.)).flex_shrink_0())
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT_SLATE_100))
-                            .truncate()
-                            .child(name),
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(dot_color)
+                            .flex_shrink_0(),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme::TEXT_SLATE_400))
+                            .min_w_0()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
-                            .child(host_label),
+                            .child(name),
                     ),
             )
             .child(
                 div()
-                    .h_full()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .pr(px(4.))
                     .flex_shrink_0()
-                    .child(audio_controls)
-                    .child(capture_menu_button(
-                        SharedString::from(format!("det-screenshot-{id}")),
-                        IconName::Camera,
-                        "Capturar tela (PNG + área de transferência)",
-                        if open_menu == Some(SessionMenuKind::Screenshot) {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
-                        open_menu == Some(SessionMenuKind::Screenshot),
-                        "Tela inteira",
-                        "Selecionar área...",
-                        cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |s, cx| s.toggle_menu(SessionMenuKind::Screenshot, cx));
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |s, cx| s.take_screenshot_with_region(None, cx));
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| {
-                                s.begin_region_selection(CaptureActionKind::Screenshot, cx)
-                            });
-                        }),
-                    ))
-                    .child(capture_menu_button(
-                        SharedString::from(format!("det-record-{id}")),
-                        if is_recording {
-                            IconName::CircleStop
-                        } else {
-                            IconName::Video
-                        },
-                        if is_recording {
-                            "Parar gravação"
-                        } else {
-                            "Gravar vídeo"
-                        },
-                        if is_recording {
-                            ToolbarButtonTone::Recording
-                        } else if open_menu == Some(SessionMenuKind::Record) {
-                            ToolbarButtonTone::Active
-                        } else {
-                            ToolbarButtonTone::Normal
-                        },
-                        !is_recording && open_menu == Some(SessionMenuKind::Record),
-                        "Gravar tela inteira",
-                        "Gravar área selecionada...",
-                        cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |s, cx| s.toggle_menu(SessionMenuKind::Record, cx));
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |s, cx| s.start_recording_with_region(None, cx));
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| {
-                                s.begin_region_selection(CaptureActionKind::Record, cx)
-                            });
-                        }),
-                    ))
-                    .child(scaling_menu_button(
-                        SharedString::from(format!("det-scaling-{id}")),
-                        scaling_mode,
-                        open_menu == Some(SessionMenuKind::Scaling),
-                        cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |s, cx| s.toggle_menu(SessionMenuKind::Scaling, cx));
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| {
-                                s.set_scaling_mode(ScalingMode::RealScale, cx)
-                            });
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| {
-                                s.set_scaling_mode(ScalingMode::FitWindow, cx)
-                            });
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| {
-                                s.set_scaling_mode(ScalingMode::AutoResize, cx)
-                            });
-                        }),
-                    ))
-                    .when(is_disconnected, |el| {
-                        el.child(toolbar_icon_button(
-                            SharedString::from(format!("det-reconnect-{id}")),
-                            IconName::RefreshCw,
-                            "Reconectar",
-                            ToolbarButtonTone::Normal,
-                            cx.listener(|this, _, _, cx| {
-                                this.session.update(cx, |s, cx| s.reconnect(cx));
-                            }),
-                        ))
-                    })
-                    .child(toolbar_icon_button(
+                    .items_center()
+                    .gap(px(2.))
+                    .mr(px(8.))
+                    .child(tools)
+                    .child(tool_button(
                         SharedString::from(format!("det-redock-{id}")),
-                        IconName::ArrowDownLeft,
+                        glyph::DOCK,
                         "Voltar para aba",
-                        ToolbarButtonTone::Normal,
+                        ToolTone::Normal,
+                        &p,
                         cx.listener(|this, _, window, cx| {
                             this.reattaching = true;
                             let _ = this
@@ -299,102 +188,30 @@ impl DetachedSessionWindow {
                             cx.stop_propagation();
                         }),
                     ))
-                    .child(toolbar_icon_button(
+                    .child(tool_button(
                         SharedString::from(format!("det-fullscreen-{id}")),
-                        IconName::Maximize2,
+                        glyph::FULLSCREEN,
                         "Tela cheia",
-                        ToolbarButtonTone::Normal,
+                        ToolTone::Normal,
+                        &p,
                         cx.listener(|this, _, window, cx| {
                             this.toggle_fullscreen(window, cx);
                         }),
-                    ))
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(16.))
-                            .mx(px(4.))
-                            .bg(rgb(theme::BORDER_SLATE_800)),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("det-min-{id}")))
-                            .w(px(32.))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(theme::TEXT_SLATE_400))
-                            .hover(|s| {
-                                s.bg(rgb(theme::BG_SLATE_800))
-                                    .text_color(rgb(theme::TEXT_WHITE))
-                            })
-                            .cursor_pointer()
-                            .tooltip(|window, cx| Tooltip::new("Minimizar").build(window, cx))
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.minimize_window();
-                                cx.stop_propagation();
-                            })
-                            .child(Icon::new(IconName::Minus).size(px(13.))),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("det-max-{id}")))
-                            .w(px(32.))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(theme::TEXT_SLATE_400))
-                            .hover(|s| {
-                                s.bg(rgb(theme::BG_SLATE_800))
-                                    .text_color(rgb(theme::TEXT_WHITE))
-                            })
-                            .cursor_pointer()
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if is_max { "Restaurar" } else { "Maximizar" })
-                                    .build(window, cx)
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                if let Some(hwnd) = window_control::hwnd_from_window(window) {
-                                    window_control::toggle_maximize(hwnd);
-                                } else {
-                                    window.zoom_window();
-                                }
-                                cx.stop_propagation();
-                            })
-                            .child(
-                                Icon::new(if is_max {
-                                    IconName::Copy
-                                } else {
-                                    IconName::Square
-                                })
-                                .size(px(12.)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("det-close-{id}")))
-                            .w(px(36.))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(theme::TEXT_SLATE_400))
-                            .hover(|s| s.bg(rgb(theme::RED_600)).text_color(rgb(theme::TEXT_WHITE)))
-                            .cursor_pointer()
-                            .tooltip(|window, cx| Tooltip::new("Fechar").build(window, cx))
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                                if !this.reattaching {
-                                    let _ = this
-                                        .app_tx
-                                        .try_send(AppEvent::CloseSession(this.session_id.clone()));
-                                }
-                                window.remove_window();
-                                cx.stop_propagation();
-                            }))
-                            .child(Icon::new(IconName::X).size(px(13.))),
-                    ),
+                    )),
             )
+            .child(caption_buttons(
+                window,
+                &p,
+                |_, window, _| window.minimize_window(),
+                cx.listener(|this, _, window, _| {
+                    if !this.reattaching {
+                        let _ = this
+                            .app_tx
+                            .try_send(AppEvent::CloseSession(this.session_id.clone()));
+                    }
+                    window.remove_window();
+                }),
+            ))
             .into_any_element()
     }
 }
@@ -408,6 +225,7 @@ impl Render for DetachedSessionWindow {
             self.native_title = title;
         }
 
+        let p = theme::palette(cx);
         let is_fullscreen = self.session.read(cx).is_fullscreen;
         let session_view = self
             .session
@@ -417,8 +235,12 @@ impl Render for DetachedSessionWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BG_SHELL))
-            .when(!is_fullscreen, |el| el.child(self.render_titlebar(window, cx)))
+            .bg(p.background)
+            .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
+            .text_color(p.text)
+            .when(!is_fullscreen, |el| {
+                el.child(self.render_titlebar(window, cx))
+            })
             .child(
                 div()
                     .flex()

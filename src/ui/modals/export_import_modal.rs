@@ -1,22 +1,22 @@
 use chrono::Local;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
+    Styled, Window, div, px,
 };
 
 use crate::platform::file_dialog;
-use crate::platform::window_control::hwnd_from_window;
+use crate::platform::window_control::{hwnd_from_window, open_defender_ransomware_protection};
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
-    field_label, input_container, modal_backdrop, modal_header, primary_btn, secondary_btn,
+    NoticeKind, action_button, field, modal_backdrop, modal_footer, modal_header, modal_tab,
+    modal_tabs, notice, text_input,
 };
-use crate::ui::theme;
+use crate::ui::theme::{self, Palette};
 use crate::ui::toast::ToastKind;
+use crate::ui::widgets::{ButtonKind, card, glyph, icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportImportTab {
@@ -59,7 +59,10 @@ impl SaveFileError {
         use std::io::ErrorKind;
         let parent_exists = path.parent().is_some_and(|p| p.is_dir());
         let blocked_by_defender = parent_exists
-            && matches!(err.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied);
+            && matches!(
+                err.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            );
         Self {
             path: path.display().to_string(),
             detail: err.to_string(),
@@ -81,8 +84,7 @@ impl ExportImportModalState {
                 .masked(true)
         });
         let import_payload = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(r#"{"salt": "...", "data": "..."}"#)
+            TextareaState::new(window, cx).placeholder(r#"{"salt": "...", "data": "..."}"#)
         });
         let import_password = cx.new(|cx| {
             InputState::new(window, cx)
@@ -111,459 +113,348 @@ pub fn render_export_import_modal(
     state: &ExportImportModalState,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
+    let p = theme::palette(cx);
     let header = modal_header(
         "exp-close",
-        IconName::ShieldCheck,
-        theme::BLUE_400,
-        theme::BLUE_600,
-        theme::BLUE_500,
-        "Backup e Migração de Conexões",
-        Some("Exportação criptografada com Argon2id + AES-256-GCM".to_string()),
+        None,
+        "Backup e exportação",
+        "Arquivo criptografado com Argon2id e AES-256-GCM",
         None,
         cx.listener(|this, _, _, cx| {
             this.export_import_modal = None;
             cx.notify();
         }),
+        &p,
     );
 
-    let tabs = div()
-        .flex()
-        .flex_row()
-        .border_b_1()
-        .border_color(rgb(theme::BORDER_SLATE_800))
-        .bg(theme::color_alpha(theme::BG_SLATE_950, 0.4))
-        .text_xs()
-        .flex_shrink_0()
-        .child(tab_button(
-            "tab-export",
-            IconName::Download,
-            "Exportar Perfis",
-            state.tab == ExportImportTab::Export,
-            cx.listener(|this, _, _, cx| {
+    let tabs = [
+        ("tab-export", "Exportar", ExportImportTab::Export),
+        ("tab-import", "Importar", ExportImportTab::Import),
+    ]
+    .into_iter()
+    .map(|(id, label, tab)| {
+        modal_tab(
+            id,
+            label,
+            state.tab == tab,
+            cx.listener(move |this, _, _, cx| {
                 if let Some(m) = &mut this.export_import_modal {
-                    m.tab = ExportImportTab::Export;
+                    m.tab = tab;
                     cx.notify();
                 }
             }),
-        ))
-        .child(tab_button(
-            "tab-import",
-            IconName::Upload,
-            "Importar Backup",
-            state.tab == ExportImportTab::Import,
-            cx.listener(|this, _, _, cx| {
-                if let Some(m) = &mut this.export_import_modal {
-                    m.tab = ExportImportTab::Import;
-                    cx.notify();
-                }
-            }),
-        ))
-        .into_any_element();
+            &p,
+        )
+    })
+    .collect();
+
+    let (content, actions) = match (state.tab, &state.exported_data) {
+        (ExportImportTab::Export, Some(data)) => (
+            render_exported(state, &p, cx),
+            exported_actions(data, &p, cx),
+        ),
+        (ExportImportTab::Export, None) => (
+            render_export_form(state, &p),
+            vec![action_button(
+                "exp-submit",
+                ButtonKind::Accent,
+                None,
+                if state.is_exporting {
+                    "Gerando backup..."
+                } else {
+                    "Gerar backup"
+                },
+                state.is_exporting,
+                cx.listener(|this, _, _, cx| this.submit_export_backup(cx)),
+                &p,
+            )],
+        ),
+        (ExportImportTab::Import, _) => (
+            render_import_form(state, &p),
+            vec![
+                action_button(
+                    "imp-submit",
+                    ButtonKind::Accent,
+                    None,
+                    if state.is_importing {
+                        "Importando..."
+                    } else {
+                        "Importar"
+                    },
+                    state.is_importing,
+                    cx.listener(|this, _, _, cx| this.submit_import_backup(cx)),
+                    &p,
+                ),
+                pick_file_button(&p, cx),
+            ],
+        ),
+    };
 
     let body = div()
         .flex_1()
         .min_h_0()
         .overflow_y_scrollbar()
-        .p(px(24.))
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(match state.tab {
-            ExportImportTab::Export => render_export_tab(state, cx),
-            ExportImportTab::Import => render_import_tab(state, cx),
-        })
-        .into_any_element();
-
-    let footer = div()
         .px(px(24.))
-        .py(px(16.))
-        .border_t_1()
-        .border_color(rgb(theme::BORDER_SLATE_800))
-        .bg(theme::color_alpha(theme::BG_SLATE_900, 0.65))
-        .flex()
-        .flex_row()
-        .justify_end()
-        .child(secondary_btn(
+        .pt(px(18.))
+        .child(content)
+        .into_any_element();
+    let footer = modal_footer(
+        actions,
+        Some(action_button(
             "exp-footer-close",
+            ButtonKind::Subtle,
+            None,
             "Fechar",
+            false,
             cx.listener(|this, _, _, cx| {
                 this.export_import_modal = None;
                 cx.notify();
             }),
-        ))
-        .into_any_element();
+            &p,
+        )),
+    );
 
     modal_backdrop(
         "exp-backdrop",
-        512.,
+        520.,
         cx.listener(|this, _, _, cx| {
             this.export_import_modal = None;
             cx.notify();
         }),
         header,
-        Some(tabs),
+        Some(modal_tabs(tabs, &p)),
         body,
-        footer,
+        footer.into_any_element(),
+        &p,
     )
 }
 
-fn tab_button(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
+fn render_export_form(state: &ExportImportModalState, p: &Palette) -> AnyElement {
     div()
-        .id(id)
-        .flex_1()
-        .py(px(12.))
         .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .cursor_pointer()
-        .border_b_2()
-        .when(active, |s| {
-            s.border_color(rgb(theme::BLUE_500))
-                .text_color(rgb(theme::BLUE_400))
-        })
-        .when(!active, |s| {
-            s.border_color(gpui_kit::transparent_black())
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .hover(|h| h.text_color(rgb(theme::TEXT_SLATE_200)))
-        })
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
-        .on_click(on_click)
-        .child(Icon::new(icon).size(px(14.)))
-        .child(label)
+        .flex_col()
+        .gap(px(16.))
+        .child(div().text_sm().text_color(p.muted).child(
+            "Defina uma senha mestra para o arquivo. As senhas das conexões só poderão ser restauradas com ela.",
+        ))
+        .child(field(
+            "Senha mestra",
+            text_input(&state.export_password, p).mask_toggle(),
+            p,
+        ))
+        .child(field(
+            "Confirmar senha mestra",
+            text_input(&state.export_password_confirm, p).mask_toggle(),
+            p,
+        ))
+        .children(
+            state
+                .export_error
+                .as_ref()
+                .map(|error| notice(NoticeKind::Error, error.clone(), p)),
+        )
         .into_any_element()
 }
 
-fn render_export_tab(
+fn render_exported(
     state: &ExportImportModalState,
+    p: &Palette,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
-    if let Some(data) = &state.exported_data {
-        let data_save = data.clone();
-        let data_copy = data.clone();
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(
-                div()
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(theme::color_alpha(theme::EMERALD_950, 0.5))
-                    .border_1()
-                    .border_color(rgb(theme::EMERALD_800))
-                    .text_xs()
-                    .text_color(rgb(0x6ee7b7))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Icon::new(IconName::Check)
-                            .size(px(15.))
-                            .text_color(rgb(theme::EMERALD_400)),
-                    )
-                    .child("Backup gerado e criptografado com sucesso!"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.))
-                    .child(
-                        div().flex_1().child(primary_btn(
-                            "exp-save-file",
-                            "Baixar Arquivo (.rdpbackup)",
-                            Some(IconName::Download),
-                            false,
-                            cx.listener(move |_, _, window, cx| {
-                                let default_name = format!(
-                                    "rdp_backup_{}.rdpbackup",
-                                    Local::now().format("%Y-%m-%d")
-                                );
-                                let data_save = data_save.clone();
-                                // Diálogo nativo (IFileSaveDialog) em thread separada; suporta
-                                // pastas sincronizadas na nuvem (OneDrive etc.).
-                                let opts = file_dialog::SaveDialogOptions {
-                                    parent: hwnd_from_window(window),
-                                    title: Some("Salvar backup como...".into()),
-                                    file_name: default_name,
-                                    filter_name: "RDP Backup".into(),
-                                    extension: "rdpbackup".into(),
-                                };
-                                cx.spawn(async move |this, cx| {
-                                    let Some(path) = file_dialog::save_file(opts).await else {
-                                        return;
-                                    };
-                                    let write_res = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            std::fs::write(&path, data_save.as_bytes())
-                                                .map_err(|e| SaveFileError::from_io(&path, &e))
-                                        })
-                                        .await;
-                                    let _ = this.update(cx, |app, cx| {
-                                        let ok = write_res.is_ok();
-                                        if let Some(m) = &mut app.export_import_modal {
-                                            m.save_error = write_res.err();
-                                        }
-                                        if ok {
-                                            app.show_toast(
-                                                "Backup salvo com sucesso!",
-                                                ToastKind::Success,
-                                                cx,
-                                            );
-                                        } else {
-                                            app.show_toast(
-                                                "Não foi possível salvar o arquivo de backup.",
-                                                ToastKind::Error,
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                })
-                                .detach();
-                            }),
-                        )),
-                    )
-                    .child(secondary_btn(
-                        "exp-copy-text",
-                        "Copiar Texto",
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(data_copy.clone()));
-                            this.show_toast(
-                                "Backup copiado para a área de transferência!",
-                                ToastKind::Success,
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(12.))
+        .child(notice(
+            NoticeKind::Success,
+            "Backup gerado e criptografado. Salve o arquivo ou copie o texto.",
+            p,
+        ))
+        .children(state.save_error.as_ref().map(|e| save_error_box(e, p, cx)))
+        .child(action_button(
+            "exp-reset-btn",
+            ButtonKind::Subtle,
+            Some(glyph::REFRESH),
+            "Fazer outra exportação",
+            false,
+            cx.listener(|this, _, window, cx| {
+                if let Some(m) = &mut this.export_import_modal {
+                    m.exported_data = None;
+                    m.export_error = None;
+                    m.save_error = None;
+                    m.export_password
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    m.export_password_confirm
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    cx.notify();
+                }
+            }),
+            p,
+        ))
+        .into_any_element()
+}
+
+fn exported_actions(data: &str, p: &Palette, cx: &mut Context<RdpManagerApp>) -> Vec<AnyElement> {
+    let data_save = data.to_string();
+    let data_copy = data.to_string();
+    vec![
+        action_button(
+            "exp-save-file",
+            ButtonKind::Accent,
+            None,
+            "Salvar arquivo",
+            false,
+            cx.listener(move |_, _, window, cx| {
+                let default_name =
+                    format!("rdp_backup_{}.rdpbackup", Local::now().format("%Y-%m-%d"));
+                let data_save = data_save.clone();
+                // Diálogo nativo (IFileSaveDialog) em thread separada; suporta
+                // pastas sincronizadas na nuvem (OneDrive etc.).
+                let opts = file_dialog::SaveDialogOptions {
+                    parent: hwnd_from_window(window),
+                    title: Some("Salvar backup como...".into()),
+                    file_name: default_name,
+                    filter_name: "RDP Backup".into(),
+                    extension: "rdpbackup".into(),
+                };
+                cx.spawn(async move |this, cx| {
+                    let Some(path) = file_dialog::save_file(opts).await else {
+                        return;
+                    };
+                    let write_res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            std::fs::write(&path, data_save.as_bytes())
+                                .map_err(|e| SaveFileError::from_io(&path, &e))
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        let ok = write_res.is_ok();
+                        if let Some(m) = &mut app.export_import_modal {
+                            m.save_error = write_res.err();
+                        }
+                        if ok {
+                            app.show_toast("Backup salvo com sucesso!", ToastKind::Success, cx);
+                        } else {
+                            app.show_toast(
+                                "Não foi possível salvar o arquivo de backup.",
+                                ToastKind::Error,
                                 cx,
                             );
-                        }),
-                    )),
-            )
-            .when_some(state.save_error.as_ref(), |el, err| {
-                el.child(save_error_box(err, cx))
-            })
-            .child(
-                div()
-                    .id("exp-reset-btn")
-                    .text_center()
-                    .text_xs()
-                    .text_color(rgb(theme::TEXT_SLATE_400))
-                    .hover(|s| s.text_color(rgb(theme::TEXT_SLATE_200)))
-                    .cursor_pointer()
-                    .pt(px(4.))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(m) = &mut this.export_import_modal {
-                            m.exported_data = None;
-                            m.export_error = None;
-                            m.save_error = None;
-                            m.export_password
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                            m.export_password_confirm
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                            cx.notify();
                         }
-                    }))
-                    .child("Fazer outra exportação"),
-            )
-            .into_any_element();
-    }
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .child(
-            div()
-                .p(px(12.))
-                .rounded(px(8.))
-                .bg(theme::color_alpha(theme::BLUE_950, 0.35))
-                .border_1()
-                .border_color(theme::color_alpha(theme::BLUE_900, 0.55))
-                .text_xs()
-                .text_color(rgb(theme::BLUE_300))
-                .child("Defina uma senha mestra para proteger o arquivo exportado. As senhas de conexão serão criptografadas com AES-256-GCM e só poderão ser restauradas com esta mesma senha."),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(field_label("Senha Mestra do Backup"))
-                .child(input_container(
-                    Input::new(&state.export_password)
-                        .appearance(false)
-                        .bordered(false)
-                        .mask_toggle()
-                        .into_any_element(),
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(field_label("Confirmar Senha Mestra"))
-                .child(input_container(
-                    Input::new(&state.export_password_confirm)
-                        .appearance(false)
-                        .bordered(false)
-                        .mask_toggle()
-                        .into_any_element(),
-                )),
-        )
-        .when_some(state.export_error.as_ref(), |el, err| {
-            el.child(error_box(err))
-        })
-        .child(primary_btn(
-            "exp-submit",
-            if state.is_exporting {
-                "Gerando Backup..."
-            } else {
-                "Gerar Arquivo Criptografado"
-            },
-            Some(IconName::Download),
-            state.is_exporting,
-            cx.listener(|this, _, _, cx| {
-                this.submit_export_backup(cx);
+                    });
+                })
+                .detach();
             }),
-        ))
-        .into_any_element()
+            p,
+        ),
+        action_button(
+            "exp-copy-text",
+            ButtonKind::Standard,
+            Some(glyph::COPY),
+            "Copiar texto",
+            false,
+            cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(data_copy.clone()));
+                this.show_toast("Backup copiado!", ToastKind::Success, cx);
+            }),
+            p,
+        ),
+    ]
 }
 
-fn render_import_tab(
-    state: &ExportImportModalState,
-    cx: &mut Context<RdpManagerApp>,
-) -> AnyElement {
+fn pick_file_button(p: &Palette, cx: &mut Context<RdpManagerApp>) -> AnyElement {
+    action_button(
+        "imp-pick-file",
+        ButtonKind::Standard,
+        Some(glyph::FOLDER),
+        "Selecionar arquivo",
+        false,
+        cx.listener(|_, _, window, cx| {
+            let window_handle = window.window_handle();
+            // Usa diálogo assíncrono em thread separada para não abrir um
+            // message loop Win32 aninhado na thread da UI do GPUI (o que
+            // causa panic por borrow reentrante).
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_parent(window)
+                .add_filter("RDP Backup", &["rdpbackup", "json"]);
+            cx.spawn(async move |this, cx| {
+                let Some(file) = dialog.pick_file().await else {
+                    return;
+                };
+                let path = file.path().to_path_buf();
+                let read_res = cx
+                    .background_executor()
+                    .spawn(async move { std::fs::read_to_string(&path) })
+                    .await;
+                let _ = cx.update_window(window_handle, |_, window, cx| {
+                    let _ = this.update(cx, |app, cx| match read_res {
+                        Ok(content) => {
+                            if let Some(m) = &mut app.export_import_modal {
+                                m.import_payload
+                                    .update(cx, |s, cx| s.set_value(content, window, cx));
+                                m.import_error = None;
+                                cx.notify();
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(m) = &mut app.export_import_modal {
+                                m.import_error = Some(format!("Erro ao ler arquivo: {e}"));
+                                cx.notify();
+                            }
+                        }
+                    });
+                });
+            })
+            .detach();
+        }),
+        p,
+    )
+}
+
+fn render_import_form(state: &ExportImportModalState, p: &Palette) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(14.))
+        .gap(px(16.))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(field_label("Arquivo de Backup (.rdpbackup ou .json)"))
-                .child(secondary_btn(
-                    "imp-pick-file",
-                    "Selecionar Arquivo...",
-                    cx.listener(|_, _, window, cx| {
-                        let window_handle = window.window_handle();
-                        // Usa diálogo assíncrono em thread separada para não abrir um
-                        // message loop Win32 aninhado na thread da UI do GPUI (o que
-                        // causa panic por borrow reentrante).
-                        let dialog = rfd::AsyncFileDialog::new()
-                            .set_parent(window)
-                            .add_filter("RDP Backup", &["rdpbackup", "json"]);
-                        cx.spawn(async move |this, cx| {
-                            let Some(file) = dialog.pick_file().await else {
-                                return;
-                            };
-                            let path = file.path().to_path_buf();
-                            let read_res = cx
-                                .background_executor()
-                                .spawn(async move { std::fs::read_to_string(&path) })
-                                .await;
-                            let _ = cx.update_window(window_handle, |_, window, cx| {
-                                let _ = this.update(cx, |app, cx| match read_res {
-                                    Ok(content) => {
-                                        if let Some(m) = &mut app.export_import_modal {
-                                            m.import_payload
-                                                .update(cx, |s, cx| s.set_value(content, window, cx));
-                                            m.import_error = None;
-                                            cx.notify();
-                                        }
-                                    }
-                                    Err(e) => {
-                                        if let Some(m) = &mut app.export_import_modal {
-                                            m.import_error =
-                                                Some(format!("Erro ao ler arquivo: {e}"));
-                                            cx.notify();
-                                        }
-                                    }
-                                });
-                            });
-                        })
-                        .detach();
-                    }),
-                )),
+                .text_sm()
+                .text_color(p.muted)
+                .child("Selecione um arquivo .rdpbackup ou .json, ou cole o conteúdo do backup."),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(field_label("Ou Cole o Conteúdo do Backup Aqui"))
-                .child(input_container(
-                    Textarea::new(&state.import_payload)
-                        .h(px(100.))
-                        .appearance(false)
-                        .bordered(false)
-                        .into_any_element(),
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(field_label("Senha Mestra Usada na Exportação"))
-                .child(input_container(
-                    Input::new(&state.import_password)
-                        .appearance(false)
-                        .bordered(false)
-                        .mask_toggle()
-                        .into_any_element(),
-                )),
-        )
-        .when_some(state.import_error.as_ref(), |el, err| {
-            el.child(error_box(err))
-        })
-        .when_some(state.import_success.as_ref(), |el, msg| {
-            el.child(
-                div()
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(theme::color_alpha(theme::EMERALD_950, 0.5))
-                    .border_1()
-                    .border_color(rgb(theme::EMERALD_800))
-                    .text_xs()
-                    .text_color(rgb(0x6ee7b7))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Icon::new(IconName::Check)
-                            .size(px(15.))
-                            .text_color(rgb(theme::EMERALD_400)),
-                    )
-                    .child(msg.clone()),
-            )
-        })
-        .child(primary_btn(
-            "imp-submit",
-            if state.is_importing {
-                "Importando..."
-            } else {
-                "Restaurar e Importar Perfis"
-            },
-            Some(IconName::Upload),
-            state.is_importing,
-            cx.listener(|this, _, _, cx| {
-                this.submit_import_backup(cx);
-            }),
+        .child(field(
+            "Conteúdo do backup",
+            Textarea::new(&state.import_payload)
+                .h(px(110.))
+                .bg(p.control),
+            p,
         ))
+        .child(field(
+            "Senha mestra usada na exportação",
+            text_input(&state.import_password, p).mask_toggle(),
+            p,
+        ))
+        .children(
+            state
+                .import_error
+                .as_ref()
+                .map(|error| notice(NoticeKind::Error, error.clone(), p)),
+        )
+        .children(
+            state
+                .import_success
+                .as_ref()
+                .map(|message| notice(NoticeKind::Success, message.clone(), p)),
+        )
         .into_any_element()
 }
 
 /// Aviso de falha ao gravar o backup. Quando o erro indica bloqueio do Acesso
 /// Controlado a Pastas, explica a causa e oferece atalho para a tela do Defender.
-fn save_error_box(err: &SaveFileError, cx: &mut Context<RdpManagerApp>) -> AnyElement {
-    let (title, body) = if err.blocked_by_defender {
+fn save_error_box(err: &SaveFileError, p: &Palette, cx: &mut Context<RdpManagerApp>) -> AnyElement {
+    let (heading, explanation) = if err.blocked_by_defender {
         (
             "Gravação bloqueada pelo Windows Defender",
             "O Acesso Controlado a Pastas (proteção contra ransomware) impediu o \
@@ -573,59 +464,51 @@ fn save_error_box(err: &SaveFileError, cx: &mut Context<RdpManagerApp>) -> AnyEl
              ou salve em outra pasta.",
         )
     } else {
-        ("Erro ao salvar arquivo", "")
+        ("Erro ao salvar o arquivo", "")
     };
 
-    div()
-        .p(px(12.))
-        .rounded(px(8.))
-        .bg(theme::color_alpha(theme::ROSE_950, 0.5))
-        .border_1()
-        .border_color(rgb(theme::ROSE_800))
-        .text_xs()
-        .text_color(rgb(theme::ROSE_300))
+    card(p)
+        .w_full()
+        .px(px(16.))
+        .py(px(12.))
         .flex()
-        .flex_col()
-        .gap(px(8.))
+        .flex_row()
+        .items_start()
+        .gap(px(12.))
+        .text_sm()
         .child(
             div()
+                .pt(px(2.))
+                .text_color(p.danger)
+                .child(icon(glyph::WARNING, 16.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .flex_row()
-                .items_center()
+                .flex_col()
+                .items_start()
                 .gap(px(8.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(Icon::new(IconName::TriangleAlert).size(px(15.)))
-                .child(title),
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
+                .when(!explanation.is_empty(), |el| el.child(explanation))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(format!("{}: {}", err.path, err.detail)),
+                )
+                .when(err.blocked_by_defender, |el| {
+                    el.child(action_button(
+                        "exp-open-defender",
+                        ButtonKind::Standard,
+                        Some(glyph::SHIELD),
+                        "Abrir a proteção contra ransomware",
+                        false,
+                        cx.listener(|_, _, _, _| open_defender_ransomware_protection()),
+                        p,
+                    ))
+                }),
         )
-        .when(!body.is_empty(), |el| el.child(body))
-        .child(
-            div()
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .child(format!("{} — {}", err.path, err.detail)),
-        )
-        .when(err.blocked_by_defender, |el| {
-            el.child(
-                div().flex().flex_row().child(secondary_btn(
-                    "exp-open-defender",
-                    "Abrir Proteção contra ransomware",
-                    cx.listener(|_, _, _, _| {
-                        crate::platform::window_control::open_defender_ransomware_protection();
-                    }),
-                )),
-            )
-        })
-        .into_any_element()
-}
-
-fn error_box(msg: &str) -> AnyElement {
-    div()
-        .p(px(12.))
-        .rounded(px(8.))
-        .bg(theme::color_alpha(theme::ROSE_950, 0.5))
-        .border_1()
-        .border_color(rgb(theme::ROSE_800))
-        .text_xs()
-        .text_color(rgb(theme::ROSE_300))
-        .child(msg.to_string())
         .into_any_element()
 }

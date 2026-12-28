@@ -1,14 +1,12 @@
 use std::collections::BTreeSet;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::models::{
@@ -17,10 +15,44 @@ use crate::models::{
 };
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
-    field_label, input_container, modal_backdrop, modal_header, primary_btn, secondary_btn,
-    toggle_card,
+    NoticeKind, action_button, field, modal_backdrop, modal_footer, modal_header, modal_tab,
+    modal_tabs, notice, radio_card, rows_card, section, select, setting_row, text_input,
+    toggle_row,
 };
-use crate::ui::theme;
+use crate::ui::theme::{self, Palette};
+use crate::ui::widgets::{ButtonKind, CONTROL_HEIGHT, card, glyph, icon, icon_button, status};
+
+const RESOLUTIONS: [(&str, &str); 6] = [
+    ("1280x720", "1280 × 720 (HD)"),
+    ("1366x768", "1366 × 768"),
+    ("1600x900", "1600 × 900"),
+    ("1920x1080", "1920 × 1080 (Full HD)"),
+    ("2560x1440", "2560 × 1440 (QHD)"),
+    ("3840x2160", "3840 × 2160 (4K)"),
+];
+const COLOR_DEPTHS: [(u8, &str); 4] = [
+    (32, "32 bits (recomendado)"),
+    (24, "24 bits"),
+    (16, "16 bits (mais rápido)"),
+    (15, "15 bits"),
+];
+const AUDIO_MODES: [(u8, &str); 3] = [
+    (0, "Neste computador"),
+    (1, "No computador remoto"),
+    (2, "Não reproduzir"),
+];
+const CONNECTION_TYPES: [(u8, &str); 4] = [
+    (7, "Detectar (recomendado)"),
+    (6, "Rede local (LAN)"),
+    (5, "Banda larga"),
+    (2, "Banda larga lenta"),
+];
+const AUTO_CONNECT_MODES: [(AutoConnectMode, &str); 4] = [
+    (AutoConnectMode::ProfileDefault, "Padrão do perfil"),
+    (AutoConnectMode::Tab, "Em aba no app"),
+    (AutoConnectMode::Fullscreen, "Tela cheia"),
+    (AutoConnectMode::Detached, "Janela separada"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionTab {
@@ -118,15 +150,9 @@ impl ConnectionModalState {
             .unwrap_or(DEFAULT_RDP_PORT)
             .to_string();
         let init_user = initial.map(|c| c.username.as_str()).unwrap_or("");
-        let init_domain = initial
-            .and_then(|c| c.domain.as_deref())
-            .unwrap_or("");
-        let init_tags = initial
-            .map(|c| c.tags.join(", "))
-            .unwrap_or_default();
-        let init_notes = initial
-            .and_then(|c| c.notes.as_deref())
-            .unwrap_or("");
+        let init_domain = initial.and_then(|c| c.domain.as_deref()).unwrap_or("");
+        let init_tags = initial.map(|c| c.tags.join(", ")).unwrap_or_default();
+        let init_notes = initial.and_then(|c| c.notes.as_deref()).unwrap_or("");
         let init_gw_host = initial
             .and_then(|c| c.gateway.as_ref())
             .map(|g| g.hostname.as_str())
@@ -142,29 +168,35 @@ impl ConnectionModalState {
             "Digite a senha do usuário"
         };
 
-        let make_input = |val: &str, ph: &'static str, window: &mut Window, cx: &mut Context<RdpManagerApp>| {
-            let v = val.to_string();
-            cx.new(|cx| {
-                let mut s = InputState::new(window, cx).placeholder(ph);
-                if !v.is_empty() {
-                    s.set_value(v, window, cx);
-                }
-                s
-            })
-        };
+        let make_input =
+            |val: &str, ph: &'static str, window: &mut Window, cx: &mut Context<RdpManagerApp>| {
+                let v = val.to_string();
+                cx.new(|cx| {
+                    let mut s = InputState::new(window, cx).placeholder(ph);
+                    if !v.is_empty() {
+                        s.set_value(v, window, cx);
+                    }
+                    s
+                })
+            };
 
-        let name_input = make_input(init_name, "Ex: Servidor de Aplicações", window, cx);
+        let name_input = make_input(init_name, "Ex.: Servidor de aplicações", window, cx);
         let custom_group_input = make_input("", "Nome do novo grupo", window, cx);
-        let host_input = make_input(init_host, "ex: 192.168.1.100 ou rdp.empresa.com", window, cx);
+        let host_input = make_input(
+            init_host,
+            "Ex.: 192.168.1.100 ou rdp.empresa.com",
+            window,
+            cx,
+        );
         let port_input = make_input(&init_port, "3389", window, cx);
-        let username_input = make_input(init_user, "Administrador ou user", window, cx);
-        let domain_input = make_input(init_domain, "Ex: WORKGROUP ou MEUDOMINIO", window, cx);
+        let username_input = make_input(init_user, "Ex.: administrador", window, cx);
+        let domain_input = make_input(init_domain, "Ex.: MEUDOMINIO", window, cx);
         let password_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(pwd_placeholder)
                 .masked(true)
         });
-        let tags_input = make_input(&init_tags, "ex: sql, producao, windows2022", window, cx);
+        let tags_input = make_input(&init_tags, "Ex.: sql, producao, windows2022", window, cx);
         let notes_val = init_notes.to_string();
         let notes_input = cx.new(|cx| {
             let mut s = TextareaState::new(window, cx)
@@ -235,14 +267,14 @@ impl ConnectionModalState {
                 .map(|c| c.display.effective_scaling_mode())
                 .unwrap_or_default(),
             use_multimon: initial.map(|c| c.display.use_multimon).unwrap_or(false),
-            color_depth: initial
-                .and_then(|c| c.display.color_depth)
-                .unwrap_or(32),
+            color_depth: initial.and_then(|c| c.display.color_depth).unwrap_or(32),
 
             redirect_clipboard: initial
                 .map(|c| c.resources.redirect_clipboard)
                 .unwrap_or(true),
-            redirect_drives: initial.map(|c| c.resources.redirect_drives).unwrap_or(false),
+            redirect_drives: initial
+                .map(|c| c.resources.redirect_drives)
+                .unwrap_or(false),
             redirect_printers: initial
                 .map(|c| c.resources.redirect_printers)
                 .unwrap_or(false),
@@ -251,7 +283,9 @@ impl ConnectionModalState {
             audio_capture: initial.map(|c| c.resources.audio_capture).unwrap_or(false),
 
             connection_type: initial.map(|c| c.experience.connection_type).unwrap_or(7),
-            enable_wallpaper: initial.map(|c| c.experience.enable_wallpaper).unwrap_or(true),
+            enable_wallpaper: initial
+                .map(|c| c.experience.enable_wallpaper)
+                .unwrap_or(true),
             enable_font_smoothing: initial
                 .map(|c| c.experience.enable_font_smoothing)
                 .unwrap_or(true),
@@ -413,1275 +447,700 @@ impl ConnectionModalState {
     }
 }
 
+fn labels<T>(options: &[(T, &'static str)]) -> Vec<SharedString> {
+    options.iter().map(|(_, label)| (*label).into()).collect()
+}
+
+fn position<T: PartialEq>(options: &[(T, &'static str)], value: &T) -> usize {
+    options
+        .iter()
+        .position(|(option, _)| option == value)
+        .unwrap_or(0)
+}
+
+/// Altera o formulário aberto em resposta a um controle.
+fn update<E>(
+    cx: &mut Context<RdpManagerApp>,
+    change: impl Fn(&mut ConnectionModalState, &E) + 'static,
+) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, event: &E, _, cx| {
+        if let Some(modal) = &mut this.connection_modal {
+            change(modal, event);
+            cx.notify();
+        }
+    })
+}
+
 pub fn render_connection_modal(
     state: &ConnectionModalState,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
+    let p = theme::palette(cx);
     let is_editing = state.editing_id.is_some();
-    let title = if is_editing {
-        "Editar Perfil RDP"
+    let (heading, subtitle) = if is_editing {
+        (
+            "Editar conexão",
+            state.name_input.read(cx).value().to_string(),
+        )
     } else if state.is_duplicating {
-        "Duplicar Perfil RDP"
+        (
+            "Duplicar conexão",
+            "Ajuste os dados da cópia antes de criar".to_string(),
+        )
     } else {
-        "Nova Conexão RDP"
-    };
-    let subtitle = if state.is_duplicating {
-        "Ajuste os dados da cópia antes de criar o novo perfil"
-    } else {
-        "Configure os parâmetros de sessão para o cliente nativo do Windows"
+        (
+            "Nova conexão",
+            "Informe o servidor e as credenciais".to_string(),
+        )
     };
 
-    let is_fav = state.is_favorite;
-    let fav_btn = div()
-        .id("conn-modal-fav")
-        .p(px(6.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .when(is_fav, |s| {
-            s.bg(theme::color_alpha(theme::AMBER_400, 0.12))
-                .text_color(rgb(theme::AMBER_400))
+    let is_favorite = state.is_favorite;
+    let favorite = icon_button(
+        "conn-modal-fav",
+        ButtonKind::Subtle,
+        if is_favorite {
+            glyph::STAR_FILLED
+        } else {
+            glyph::STAR
+        },
+        CONTROL_HEIGHT,
+        &p,
+    )
+    .when(is_favorite, |el| el.text_color(p.star))
+    .tooltip(move |window, cx| {
+        Tooltip::new(if is_favorite {
+            "Remover dos favoritos"
+        } else {
+            "Adicionar aos favoritos"
         })
-        .when(!is_fav, |s| {
-            s.text_color(rgb(theme::TEXT_SLATE_400))
-                .hover(|h| h.text_color(rgb(theme::TEXT_WHITE)))
-        })
-        .tooltip(move |window, cx| {
-            Tooltip::new(if is_fav {
-                "Remover dos favoritos"
-            } else {
-                "Marcar como favorita"
-            })
-            .build(window, cx)
-        })
-        .on_click(cx.listener(|this, _, _, cx| {
-            if let Some(m) = &mut this.connection_modal {
-                m.is_favorite = !m.is_favorite;
-                cx.notify();
-            }
-        }))
-        .child(Icon::new(IconName::Star).size(px(16.)))
-        .into_any_element();
+        .build(window, cx)
+    })
+    .on_click(update(cx, |m, _| m.is_favorite = !m.is_favorite))
+    .into_any_element();
 
     let header = modal_header(
         "conn-modal-close",
-        IconName::Monitor,
-        theme::BLUE_400,
-        theme::BLUE_600,
-        theme::BLUE_500,
-        title,
-        Some(subtitle.to_string()),
-        Some(fav_btn),
+        None,
+        heading,
+        subtitle,
+        Some(favorite),
         cx.listener(|this, _, _, cx| {
             this.connection_modal = None;
             cx.notify();
         }),
+        &p,
     );
 
-    let tabs = div()
-        .flex()
-        .flex_row()
-        .px(px(24.))
-        .border_b_1()
-        .border_color(rgb(theme::BORDER_SLATE_800))
-        .bg(theme::color_alpha(theme::BG_SLATE_950, 0.4))
-        .text_xs()
-        .flex_shrink_0()
-        .child(conn_tab_btn(
-            "ctab-general",
-            "Geral & Credenciais",
-            state.active_tab == ConnectionTab::General,
-            cx.listener(|this, _, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.active_tab = ConnectionTab::General;
-                    cx.notify();
-                }
-            }),
-        ))
-        .child(conn_tab_btn(
-            "ctab-display",
-            "Exibição & Tela",
-            state.active_tab == ConnectionTab::Display,
-            cx.listener(|this, _, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.active_tab = ConnectionTab::Display;
-                    cx.notify();
-                }
-            }),
-        ))
-        .child(conn_tab_btn(
-            "ctab-resources",
-            "Recursos Locais",
-            state.active_tab == ConnectionTab::Resources,
-            cx.listener(|this, _, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.active_tab = ConnectionTab::Resources;
-                    cx.notify();
-                }
-            }),
-        ))
-        .child(conn_tab_btn(
-            "ctab-experience",
-            "Rede & Avançado",
-            state.active_tab == ConnectionTab::Experience,
-            cx.listener(|this, _, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.active_tab = ConnectionTab::Experience;
-                    cx.notify();
-                }
-            }),
-        ))
-        .into_any_element();
+    let tabs = [
+        ("ctab-general", "Geral", ConnectionTab::General),
+        ("ctab-display", "Tela", ConnectionTab::Display),
+        ("ctab-resources", "Recursos", ConnectionTab::Resources),
+        ("ctab-experience", "Avançado", ConnectionTab::Experience),
+    ]
+    .into_iter()
+    .map(|(id, label, tab)| {
+        modal_tab(
+            id,
+            label,
+            state.active_tab == tab,
+            update(cx, move |m, _| m.active_tab = tab),
+            &p,
+        )
+    })
+    .collect();
 
-    let tab_body = match state.active_tab {
-        ConnectionTab::General => render_general_tab(state, is_editing, cx),
-        ConnectionTab::Display => render_display_tab(state, cx),
-        ConnectionTab::Resources => render_resources_tab(state, cx),
-        ConnectionTab::Experience => render_experience_tab(state, cx),
+    let content = match state.active_tab {
+        ConnectionTab::General => render_general_tab(state, is_editing, &p, cx),
+        ConnectionTab::Display => render_display_tab(state, &p, cx),
+        ConnectionTab::Resources => render_resources_tab(state, &p, cx),
+        ConnectionTab::Experience => render_experience_tab(state, &p, cx),
     };
-
     let body = div()
         .flex_1()
         .min_h_0()
         .overflow_y_scrollbar()
-        .p(px(24.))
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(tab_body)
-        .when_some(state.validation_error.as_ref(), |el, err| {
-            el.child(
-                div()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(theme::color_alpha(theme::ROSE_950, 0.55))
-                    .border_1()
-                    .border_color(rgb(theme::ROSE_800))
-                    .text_xs()
-                    .text_color(rgb(theme::ROSE_300))
-                    .child(err.clone()),
-            )
-        })
+        .px(px(24.))
+        .py(px(18.))
+        .child(content)
         .into_any_element();
 
-    let footer = div()
-        .px(px(24.))
-        .py(px(16.))
-        .border_t_1()
-        .border_color(rgb(theme::BORDER_SLATE_800))
-        .bg(theme::color_alpha(theme::BG_SLATE_900, 0.65))
-        .flex()
-        .flex_row()
-        .justify_end()
-        .gap(px(12.))
-        .child(secondary_btn(
+    let host_empty = state.host_input.read(cx).value().trim().is_empty();
+    let footer = modal_footer(
+        vec![
+            action_button(
+                "conn-modal-save",
+                ButtonKind::Accent,
+                None,
+                if is_editing {
+                    "Salvar alterações"
+                } else {
+                    "Criar conexão"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.submit_save_connection(cx)),
+                &p,
+            ),
+            action_button(
+                "conn-modal-test-ping",
+                ButtonKind::Standard,
+                Some(glyph::TEST),
+                if state.ping_testing {
+                    "Testando..."
+                } else {
+                    "Testar porta"
+                },
+                state.ping_testing || host_empty,
+                cx.listener(|this, _, _, cx| this.test_modal_ping(cx)),
+                &p,
+            ),
+        ],
+        Some(action_button(
             "conn-modal-cancel",
+            ButtonKind::Subtle,
+            None,
             "Cancelar",
+            false,
             cx.listener(|this, _, _, cx| {
                 this.connection_modal = None;
                 cx.notify();
             }),
-        ))
-        .child(primary_btn(
-            "conn-modal-save",
-            if is_editing {
-                "Salvar Alterações"
-            } else {
-                "Criar Perfil"
-            },
-            Some(IconName::Check),
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.submit_save_connection(cx);
-            }),
-        ))
+            &p,
+        )),
+    );
+    // Fora da área de rolagem, para o resultado aparecer em qualquer aba.
+    let messages = div()
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(p.stroke)
+        .when_some(state.validation_error.as_ref(), |el, error| {
+            el.child(div().px(px(24.)).pt(px(16.)).child(notice(
+                NoticeKind::Error,
+                error.clone(),
+                &p,
+            )))
+        })
+        .when_some(state.ping_result.as_ref(), |el, result| {
+            el.child(
+                div()
+                    .px(px(24.))
+                    .pt(px(16.))
+                    .child(ping_status(state, result, &p, cx)),
+            )
+        })
+        .child(footer)
         .into_any_element();
 
     modal_backdrop(
         "conn-modal-backdrop",
-        672.,
+        640.,
         cx.listener(|this, _, _, cx| {
             this.connection_modal = None;
             cx.notify();
         }),
         header,
-        Some(tabs),
+        Some(modal_tabs(tabs, &p)),
         body,
-        footer,
+        messages,
+        &p,
     )
 }
 
-fn conn_tab_btn(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .py(px(12.))
-        .px(px(12.))
-        .border_b_2()
-        .cursor_pointer()
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
-        .when(active, |s| {
-            s.border_color(rgb(theme::BLUE_500))
-                .text_color(rgb(theme::BLUE_400))
-        })
-        .when(!active, |s| {
-            s.border_color(gpui_kit::transparent_black())
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .hover(|h| h.text_color(rgb(theme::TEXT_SLATE_200)))
-        })
-        .on_click(on_click)
-        .child(label)
-        .into_any_element()
-}
-
-fn render_general_tab(
+fn ping_status(
     state: &ConnectionModalState,
-    is_editing: bool,
-    cx: &mut Context<RdpManagerApp>,
+    result: &PingResult,
+    p: &Palette,
+    cx: &App,
 ) -> AnyElement {
-    let host_empty = state.host_input.read(cx).value().trim().is_empty();
-    let port_val = state
+    if !result.online {
+        let error = result
+            .error
+            .clone()
+            .unwrap_or_else(|| "Porta inacessível".to_string());
+        return status(p.danger, error);
+    }
+    let port = state
         .port_input
         .read(cx)
         .value()
         .trim()
         .parse::<u16>()
         .ok()
-        .filter(|&p| p > 0)
+        .filter(|&port| port > 0)
         .unwrap_or(DEFAULT_RDP_PORT);
+    status(
+        p.success,
+        format!(
+            "Porta {port} aberta ({} ms)",
+            result.latency_ms.unwrap_or(0)
+        ),
+    )
+}
 
-    div()
+fn render_general_tab(
+    state: &ConnectionModalState,
+    is_editing: bool,
+    p: &Palette,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    let password_saved =
+        is_editing && state.has_saved_password && state.password_input.read(cx).value().is_empty();
+
+    let credentials = card(p)
+        .p(px(16.))
         .flex()
         .flex_col()
-        .gap(px(16.))
-        // Name & Group
-        .child(
-            div()
-                .grid()
-                .grid_cols(2)
-                .gap(px(16.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(field_label("Nome da Conexão *"))
-                        .child(input_container(
-                            Input::new(&state.name_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .into_any_element(),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(field_label("Grupo / Categoria"))
-                        .child(if !state.is_new_group {
-                            div()
-                                .flex()
-                                .flex_row()
-                                .flex_wrap()
-                                .gap(px(4.))
-                                .children(state.existing_groups.iter().enumerate().map(
-                                    |(i, grp)| {
-                                        let active = state.group == *grp;
-                                        let grp_click = grp.clone();
-                                        div()
-                                            .id(("grp-chip", i))
-                                            .px(px(8.))
-                                            .py(px(5.))
-                                            .rounded(px(6.))
-                                            .text_size(px(11.))
-                                            .cursor_pointer()
-                                            .when(active, |s| {
-                                                s.bg(rgb(theme::BLUE_600))
-                                                    .text_color(rgb(theme::TEXT_WHITE))
-                                            })
-                                            .when(!active, |s| {
-                                                s.bg(rgb(theme::BG_SLATE_900))
-                                                    .border_1()
-                                                    .border_color(rgb(theme::BORDER_SLATE_700))
-                                                    .text_color(rgb(theme::TEXT_SLATE_300))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(m) = &mut this.connection_modal {
-                                                    m.group = grp_click.clone();
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(grp.clone())
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .id("grp-new-btn")
-                                        .px(px(8.))
-                                        .py(px(5.))
-                                        .rounded(px(6.))
-                                        .bg(rgb(theme::BG_SLATE_800))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(theme::BLUE_400))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(m) = &mut this.connection_modal {
-                                                m.is_new_group = true;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child("+ Novo"),
-                                )
-                                .into_any_element()
-                        } else {
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(8.))
-                                .child(div().flex_1().child(input_container(
-                                    Input::new(&state.custom_group_input)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .into_any_element(),
-                                )))
-                                .child(secondary_btn(
-                                    "grp-cancel-new",
-                                    "Cancelar",
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(m) = &mut this.connection_modal {
-                                            m.is_new_group = false;
-                                            cx.notify();
-                                        }
-                                    }),
-                                ))
-                                .into_any_element()
-                        }),
-                ),
-        )
-        // Host & Port
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .child(field_label("Host / Endereço IP *"))
-                        .child(input_container(
-                            Input::new(&state.host_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .into_any_element(),
-                        )),
-                )
-                .child(
-                    div()
-                        .w(px(110.))
-                        .flex()
-                        .flex_col()
-                        .child(field_label("Porta"))
-                        .child(input_container(
-                            Input::new(&state.port_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .into_any_element(),
-                        )),
-                ),
-        )
-        // Inline Ping Checker
+        .gap(px(14.))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
-                .p(px(12.))
-                .rounded(px(8.))
-                .bg(theme::color_alpha(theme::BG_SLATE_900, 0.65))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_800))
+                .gap(px(10.))
+                .child(icon(glyph::LOCK, 16.))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_xs()
-                        .child(
-                            Icon::new(IconName::Activity)
-                                .size(px(15.))
-                                .text_color(rgb(theme::BLUE_400)),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(theme::TEXT_SLATE_300))
-                                .child("Checar disponibilidade do Host:"),
-                        )
-                        .when_some(state.ping_result.as_ref(), |el, res| {
-                            el.child(
-                                div()
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .text_size(px(11.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .when(res.online, |s| {
-                                        s.bg(rgb(theme::EMERALD_950))
-                                            .border_1()
-                                            .border_color(rgb(theme::EMERALD_800))
-                                            .text_color(rgb(theme::EMERALD_400))
-                                    })
-                                    .when(!res.online, |s| {
-                                        s.bg(rgb(theme::ROSE_950))
-                                            .border_1()
-                                            .border_color(rgb(theme::ROSE_800))
-                                            .text_color(rgb(theme::ROSE_400))
-                                    })
-                                    .child(if res.online {
-                                        format!(
-                                            "Porta {port_val} Aberta ({}ms)",
-                                            res.latency_ms.unwrap_or(0)
-                                        )
-                                    } else {
-                                        res.error
-                                            .clone()
-                                            .unwrap_or_else(|| "Porta inacessível".to_string())
-                                    }),
-                            )
-                        }),
+                        .flex_1()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Credenciais"),
                 )
                 .child(
                     div()
-                        .id("conn-modal-test-ping")
-                        .px(px(12.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .bg(rgb(theme::BG_SLATE_800))
                         .text_xs()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(rgb(theme::TEXT_SLATE_200))
-                        .when(state.ping_testing || host_empty, |s| s.opacity(0.5))
-                        .when(!state.ping_testing && !host_empty, |s| {
-                            s.cursor_pointer().hover(|h| h.bg(rgb(theme::BG_SLATE_700)))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !host_empty {
-                                this.test_modal_ping(cx);
-                            }
-                        }))
-                        .child(if state.ping_testing {
-                            "Testando..."
-                        } else {
-                            "Testar Porta"
-                        }),
+                        .text_color(p.muted)
+                        .child("Protegidas pela DPAPI do Windows"),
                 ),
         )
-        // Credentials Box
         .child(
             div()
-                .p(px(16.))
-                .rounded(px(12.))
-                .bg(theme::color_alpha(theme::BG_SLATE_950, 0.5))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_800))
                 .flex()
-                .flex_col()
+                .flex_row()
                 .gap(px(12.))
+                .child(field("Usuário", text_input(&state.username_input, p), p).flex_1())
+                .child(field("Domínio (opcional)", text_input(&state.domain_input, p), p).flex_1()),
+        )
+        .child(field(
+            if password_saved {
+                "Senha (já salva)"
+            } else {
+                "Senha"
+            },
+            text_input(&state.password_input, p).mask_toggle(),
+            p,
+        ));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.))
+                .child(field("Nome", text_input(&state.name_input, p), p).flex_1())
+                .child(render_group_field(state, p, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.))
+                .child(field("Host ou endereço IP", text_input(&state.host_input, p), p).flex_1())
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    Icon::new(IconName::Shield)
-                                        .size(px(15.))
-                                        .text_color(rgb(theme::BLUE_400)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme::TEXT_WHITE))
-                                        .child("Credenciais de Autenticação"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(theme::TEXT_SLATE_400))
-                                .child("Protegido por DPAPI do Windows"),
-                        ),
-                )
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(2)
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(theme::TEXT_SLATE_400))
-                                        .mb(px(4.))
-                                        .child("Usuário"),
-                                )
-                                .child(input_container(
-                                    Input::new(&state.username_input)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .into_any_element(),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(theme::TEXT_SLATE_400))
-                                        .mb(px(4.))
-                                        .child("Domínio (Opcional)"),
-                                )
-                                .child(input_container(
-                                    Input::new(&state.domain_input)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .into_any_element(),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .mb(px(4.))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(theme::TEXT_SLATE_400))
-                                        .child("Senha"),
-                                )
-                                .when(
-                                    is_editing
-                                        && state.has_saved_password
-                                        && state.password_input.read(cx).value().is_empty(),
-                                    |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(10.))
-                                                .text_color(rgb(theme::EMERALD_400))
-                                                .child("(Senha já salva e segura)"),
-                                        )
-                                    },
-                                ),
-                        )
-                        .child(input_container(
-                            Input::new(&state.password_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .mask_toggle()
-                                .into_any_element(),
-                        )),
+                    field("Porta", text_input(&state.port_input, p), p)
+                        .w(px(110.))
+                        .flex_shrink_0(),
                 ),
         )
-        // Tags & Notes
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(field_label("Tags (Separadas por vírgula)"))
-                .child(input_container(
-                    Input::new(&state.tags_input)
-                        .appearance(false)
-                        .bordered(false)
-                        .into_any_element(),
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(field_label("Notas / Observações"))
-                .child(input_container(
-                    Textarea::new(&state.notes_input)
-                        .h(px(64.))
-                        .appearance(false)
-                        .bordered(false)
-                        .into_any_element(),
-                )),
-        )
-        .child(toggle_card(
-            "conn-modal-inactive",
-            state.is_inactive,
-            false,
-            "Marcar conexão como inativa",
-            "Oculta o botão Conectar, desativa verificação de status (ping) e conexão automática.",
-            cx.listener(|this, checked: &bool, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.is_inactive = *checked;
-                    cx.notify();
-                }
+        .child(credentials)
+        .child(field(
+            "Tags, separadas por vírgula",
+            text_input(&state.tags_input, p),
+            p,
+        ))
+        .child(field(
+            "Observações",
+            Textarea::new(&state.notes_input).h(px(72.)).bg(p.control),
+            p,
+        ))
+        .child(rows_card(
+            vec![toggle_row(
+                "conn-modal-inactive",
+                glyph::POWER,
+                "Conexão inativa",
+                "Oculta o botão Conectar e desativa o status e a conexão automática",
+                state.is_inactive,
+                false,
+                update(cx, |m, checked: &bool| m.is_inactive = *checked),
+                p,
+            )],
+            p,
+        ))
+        .into_any_element()
+}
+
+fn render_group_field(
+    state: &ConnectionModalState,
+    p: &Palette,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    const WIDTH: f32 = 230.;
+    if state.is_new_group {
+        return div()
+            .w(px(WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_end()
+            .gap(px(4.))
+            .child(field("Novo grupo", text_input(&state.custom_group_input, p), p).flex_1())
+            .child(
+                icon_button(
+                    "grp-cancel-new",
+                    ButtonKind::Subtle,
+                    glyph::CLEAR,
+                    CONTROL_HEIGHT,
+                    p,
+                )
+                .tooltip(|window, cx| Tooltip::new("Escolher um grupo existente").build(window, cx))
+                .on_click(update(cx, |m, _| m.is_new_group = false)),
+            )
+            .into_any_element();
+    }
+
+    let selected = state
+        .existing_groups
+        .iter()
+        .position(|group| *group == state.group)
+        .unwrap_or(0);
+    let options = state
+        .existing_groups
+        .iter()
+        .map(|group| group.clone().into())
+        .chain(["Novo grupo...".into()])
+        .collect();
+    div()
+        .w(px(WIDTH))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(div().text_sm().child("Grupo"))
+        .child(select(
+            "conn-group",
+            WIDTH,
+            options,
+            selected,
+            update(cx, |m, index: &usize| match m.existing_groups.get(*index) {
+                Some(group) => m.group = group.clone(),
+                None => m.is_new_group = true,
             }),
+            p,
         ))
         .into_any_element()
 }
 
 fn render_display_tab(
     state: &ConnectionModalState,
+    p: &Palette,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
-    let resolutions = [
-        ("1920x1080", "1920 x 1080 (Full HD)"),
-        ("1600x900", "1600 x 900"),
-        ("1366x768", "1366 x 768"),
-        ("1280x720", "1280 x 720 (HD)"),
-        ("2560x1440", "2560 x 1440 (2K QHD)"),
-        ("3840x2160", "3840 x 2160 (4K UHD)"),
-    ];
-    let depths: &[(u8, &str)] = &[
-        (32, "32 bits (Recomendado)"),
-        (24, "24 bits"),
-        (16, "16 bits (Mais rápido)"),
-        (15, "15 bits"),
-    ];
+    let is_custom = state.screen_mode == ScreenMode::Custom;
+    let mut image_rows = Vec::new();
+    if is_custom {
+        // Um arquivo importado pode ter uma resolução fora da lista.
+        let known = RESOLUTIONS
+            .iter()
+            .position(|(value, _)| *value == state.custom_resolution);
+        let mut options = labels(&RESOLUTIONS);
+        if known.is_none() {
+            options.push(state.custom_resolution.replace('x', " × ").into());
+        }
+        image_rows.push(
+            setting_row(
+                glyph::MAXIMIZE,
+                "Resolução",
+                "",
+                Some(select(
+                    "disp-resolution",
+                    210.,
+                    options,
+                    known.unwrap_or(RESOLUTIONS.len()),
+                    update(cx, |m, index: &usize| {
+                        if let Some((value, _)) = RESOLUTIONS.get(*index) {
+                            m.custom_resolution = value.to_string();
+                        }
+                    }),
+                    p,
+                )),
+                p,
+            )
+            .into_any_element(),
+        );
+    }
+    image_rows.push(
+        setting_row(
+            glyph::FIT,
+            "Escalonamento",
+            state.scaling_mode.description(),
+            Some(select(
+                "disp-scaling",
+                210.,
+                ScalingMode::ALL.iter().map(|m| m.label().into()).collect(),
+                ScalingMode::ALL
+                    .iter()
+                    .position(|mode| *mode == state.scaling_mode)
+                    .unwrap_or(0),
+                update(cx, |m, index: &usize| {
+                    m.scaling_mode = ScalingMode::ALL[*index];
+                }),
+                p,
+            )),
+            p,
+        )
+        .into_any_element(),
+    );
+    image_rows.push(toggle_row(
+        "disp-multimon",
+        glyph::MONITOR,
+        "Vários monitores",
+        "Estende a sessão por todos os monitores",
+        state.use_multimon,
+        false,
+        update(cx, |m, checked: &bool| m.use_multimon = *checked),
+        p,
+    ));
+    image_rows.push(
+        setting_row(
+            glyph::COLOR,
+            "Profundidade de cor",
+            "",
+            Some(select(
+                "disp-color-depth",
+                210.,
+                labels(&COLOR_DEPTHS),
+                position(&COLOR_DEPTHS, &state.color_depth),
+                update(cx, |m, index: &usize| {
+                    m.color_depth = COLOR_DEPTHS[*index].0
+                }),
+                p,
+            )),
+            p,
+        )
+        .into_any_element(),
+    );
 
     div()
         .flex()
         .flex_col()
-        .gap(px(16.))
-        .child(
+        .gap(px(18.))
+        .child(section(
+            "Modo de tela",
             div()
                 .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(field_label("Modo de Tela"))
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(2)
-                        .gap(px(12.))
-                        .child(screen_mode_card(
-                            "disp-fs",
-                            "Tela Cheia (Fullscreen)",
-                            "Ocupa todo o monitor com barra de conexão no topo",
-                            theme::BLUE_400,
-                            state.screen_mode == ScreenMode::Fullscreen,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(m) = &mut this.connection_modal {
-                                    m.screen_mode = ScreenMode::Fullscreen;
-                                    cx.notify();
-                                }
-                            }),
-                        ))
-                        .child(screen_mode_card(
-                            "disp-custom",
-                            "Resolução Específica",
-                            "Abre em janela com resolução predefinida",
-                            theme::CYAN_400,
-                            state.screen_mode == ScreenMode::Custom,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(m) = &mut this.connection_modal {
-                                    m.screen_mode = ScreenMode::Custom;
-                                    cx.notify();
-                                }
-                            }),
-                        )),
-                ),
-        )
-        .when(state.screen_mode == ScreenMode::Custom, |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(field_label("Resolução da Janela"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .children(resolutions.iter().enumerate().map(|(i, &(val, label))| {
-                                let active = state.custom_resolution == val;
-                                option_pill(
-                                    ("res-opt", i),
-                                    label,
-                                    active,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(m) = &mut this.connection_modal {
-                                            m.custom_resolution = val.to_string();
-                                            cx.notify();
-                                        }
-                                    }),
-                                )
-                            })),
-                    ),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(field_label("Escalonamento (Modo Janela / Aba)"))
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap(px(10.))
-                        .child(scaling_mode_card(
-                            "disp-scale-real",
-                            IconName::Square,
-                            ScalingMode::RealScale,
-                            theme::TEXT_SLATE_300,
-                            state.scaling_mode == ScalingMode::RealScale,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(m) = &mut this.connection_modal {
-                                    m.scaling_mode = ScalingMode::RealScale;
-                                    cx.notify();
-                                }
-                            }),
-                        ))
-                        .child(scaling_mode_card(
-                            "disp-scale-fit",
-                            IconName::Maximize,
-                            ScalingMode::FitWindow,
-                            theme::BLUE_400,
-                            state.scaling_mode == ScalingMode::FitWindow,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(m) = &mut this.connection_modal {
-                                    m.scaling_mode = ScalingMode::FitWindow;
-                                    cx.notify();
-                                }
-                            }),
-                        ))
-                        .child(scaling_mode_card(
-                            "disp-scale-auto",
-                            IconName::Monitor,
-                            ScalingMode::AutoResize,
-                            theme::CYAN_400,
-                            state.scaling_mode == ScalingMode::AutoResize,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(m) = &mut this.connection_modal {
-                                    m.scaling_mode = ScalingMode::AutoResize;
-                                    cx.notify();
-                                }
-                            }),
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(toggle_card(
-                    "disp-multimon",
-                    state.use_multimon,
-                    false,
-                    "Múltiplos Monitores",
-                    "Estende a sessão de área de trabalho por todos os seus monitores físicos",
-                    cx.listener(|this, checked, _, cx| {
-                        if let Some(m) = &mut this.connection_modal {
-                            m.use_multimon = *checked;
-                            cx.notify();
-                        }
-                    }),
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(field_label("Profundidade de Cor"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(depths.iter().map(|&(bpp, label)| {
-                            option_pill(
-                                ("bpp-opt", bpp as usize),
-                                label,
-                                state.color_depth == bpp,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = &mut this.connection_modal {
-                                        m.color_depth = bpp;
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                        })),
-                ),
-        )
+                .flex_row()
+                .gap(px(12.))
+                .child(radio_card(
+                    "disp-fs",
+                    "Tela cheia",
+                    "Ocupa o monitor, com a barra de conexão no topo",
+                    state.screen_mode == ScreenMode::Fullscreen,
+                    update(cx, |m, _| m.screen_mode = ScreenMode::Fullscreen),
+                    p,
+                ))
+                .child(radio_card(
+                    "disp-custom",
+                    "Resolução específica",
+                    "Abre em janela com tamanho definido",
+                    is_custom,
+                    update(cx, |m, _| m.screen_mode = ScreenMode::Custom),
+                    p,
+                ))
+                .into_any_element(),
+        ))
+        .child(section("Imagem", rows_card(image_rows, p)))
         .into_any_element()
 }
 
 fn render_resources_tab(
     state: &ConnectionModalState,
+    p: &Palette,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
-    let audio_modes: &[(u8, &str)] = &[
-        (0, "Reproduzir neste computador (Local)"),
-        (1, "Deixar no computador remoto"),
-        (2, "Não reproduzir som"),
+    let shared = vec![
+        toggle_row(
+            "res-clipboard",
+            glyph::CLIPBOARD,
+            "Área de transferência",
+            "Copia e cola textos e arquivos entre os computadores",
+            state.redirect_clipboard,
+            false,
+            update(cx, |m, checked: &bool| m.redirect_clipboard = *checked),
+            p,
+        ),
+        toggle_row(
+            "res-drives",
+            glyph::DRIVE,
+            "Unidades de disco",
+            "Mostra seus discos no Explorador de Arquivos remoto",
+            state.redirect_drives,
+            false,
+            update(cx, |m, checked: &bool| m.redirect_drives = *checked),
+            p,
+        ),
+        toggle_row(
+            "res-printers",
+            glyph::PRINTER,
+            "Impressoras",
+            "Imprime do remoto nas impressoras deste computador",
+            state.redirect_printers,
+            false,
+            update(cx, |m, checked: &bool| m.redirect_printers = *checked),
+            p,
+        ),
+    ];
+    let audio = vec![
+        setting_row(
+            glyph::VOLUME_HIGH,
+            "Reproduzir o som",
+            "",
+            Some(select(
+                "res-audio-mode",
+                220.,
+                labels(&AUDIO_MODES),
+                position(&AUDIO_MODES, &state.audio_mode),
+                update(cx, |m, index: &usize| m.audio_mode = AUDIO_MODES[*index].0),
+                p,
+            )),
+            p,
+        )
+        .into_any_element(),
+        toggle_row(
+            "res-audio-capture",
+            glyph::MIC,
+            "Microfone",
+            "Conecta com o microfone ativado; dá para mudar na barra da conexão",
+            state.audio_capture,
+            false,
+            update(cx, |m, checked: &bool| m.audio_capture = *checked),
+            p,
+        ),
     ];
 
     div()
         .flex()
         .flex_col()
-        .gap(px(14.))
-        .child(toggle_card(
-            "res-clipboard",
-            state.redirect_clipboard,
-            false,
-            "Área de Transferência (Clipboard)",
-            "Permite copiar e colar textos e arquivos entre o computador local e o remoto",
-            cx.listener(|this, checked, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.redirect_clipboard = *checked;
-                    cx.notify();
-                }
-            }),
-        ))
-        .child(toggle_card(
-            "res-drives",
-            state.redirect_drives,
-            false,
-            "Unidades de Disco Locais",
-            "Disponibiliza seus discos (C:, D:) dentro do Windows Explorer remoto",
-            cx.listener(|this, checked, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.redirect_drives = *checked;
-                    cx.notify();
-                }
-            }),
-        ))
-        .child(toggle_card(
-            "res-printers",
-            state.redirect_printers,
-            false,
-            "Impressoras",
-            "Redireciona impressoras locais para imprimir do remoto",
-            cx.listener(|this, checked, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.redirect_printers = *checked;
-                    cx.notify();
-                }
-            }),
-        ))
-        .child(
-            div()
-                .p(px(16.))
-                .rounded(px(12.))
-                .bg(theme::color_alpha(theme::BG_SLATE_950, 0.45))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_800))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(field_label("Reprodução de Áudio Remoto"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(audio_modes.iter().map(|&(mode, label)| {
-                            option_pill(
-                                ("audio-opt", mode as usize),
-                                label,
-                                state.audio_mode == mode,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = &mut this.connection_modal {
-                                        m.audio_mode = mode;
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                        })),
-                )
-                .child(toggle_card(
-                    "res-audio-capture",
-                    state.audio_capture,
-                    false,
-                    "Gravar a partir deste computador (Redirecionar Microfone)",
-                    "Conecta com o microfone já ativado. Você pode ativar e desativar depois, na barra da conexão",
-                    cx.listener(|this, checked, _, cx| {
-                        if let Some(m) = &mut this.connection_modal {
-                            m.audio_capture = *checked;
-                            cx.notify();
-                        }
-                    }),
-                )),
-        )
+        .gap(px(18.))
+        .child(section("Compartilhar com o remoto", rows_card(shared, p)))
+        .child(section("Áudio", rows_card(audio, p)))
         .into_any_element()
 }
 
 fn render_experience_tab(
     state: &ConnectionModalState,
+    p: &Palette,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
-    let conn_types: &[(u8, &str)] = &[
-        (7, "Detectar automaticamente (Recomendado)"),
-        (6, "LAN (10 Mbps+)"),
-        (5, "Banda larga WAN"),
-        (2, "Banda larga baixa velocidade"),
-    ];
-
-    let auto_connect_modes: &[(AutoConnectMode, &str, &str)] = &[
-        (
-            AutoConnectMode::ProfileDefault,
-            "Padrão do perfil",
-            "Segue o modo de exibição configurado na aba Tela deste perfil.",
-        ),
-        (
-            AutoConnectMode::Tab,
-            "Em aba no app",
-            "Abre embutida em uma aba na janela principal.",
-        ),
-        (
-            AutoConnectMode::Fullscreen,
-            "Tela cheia",
-            "Abre diretamente em tela cheia ao iniciar.",
-        ),
-        (
-            AutoConnectMode::Detached,
-            "Janela desacoplada",
-            "Abre em uma janela separada e independente do app.",
-        ),
-    ];
-
-    let auto_connect_desc = auto_connect_modes
-        .iter()
-        .find(|&&(m, _, _)| m == state.auto_connect_mode)
-        .map(|&(_, _, d)| d)
-        .unwrap_or("");
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(field_label("Otimização de Velocidade / Experiência"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(conn_types.iter().map(|&(ct, label)| {
-                            option_pill(
-                                ("conntype-opt", ct as usize),
-                                label,
-                                state.connection_type == ct,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = &mut this.connection_modal {
-                                        m.connection_type = ct;
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                        })),
-                ),
+    let network = vec![
+        setting_row(
+            glyph::NETWORK,
+            "Velocidade da conexão",
+            "",
+            Some(select(
+                "exp-connection-type",
+                220.,
+                labels(&CONNECTION_TYPES),
+                position(&CONNECTION_TYPES, &state.connection_type),
+                update(cx, |m, index: &usize| {
+                    m.connection_type = CONNECTION_TYPES[*index].0
+                }),
+                p,
+            )),
+            p,
         )
-        .child(toggle_card(
+        .into_any_element(),
+        toggle_row(
             "exp-admin-console",
+            glyph::SHIELD,
+            "Sessão de administrador (/admin)",
+            "Conecta na sessão de console do servidor",
             state.admin_console,
             false,
-            "Conectar à Sessão de Console / Administrador (/admin)",
-            "Útil para servidores Windows onde você precisa conectar na sessão zero (console físico)",
-            cx.listener(|this, checked, _, cx| {
-                if let Some(m) = &mut this.connection_modal {
-                    m.admin_console = *checked;
-                    cx.notify();
-                }
-            }),
-        ))
-        // RD Gateway
-        .child(
-            div()
-                .p(px(16.))
-                .rounded(px(12.))
-                .bg(theme::color_alpha(theme::BG_SLATE_950, 0.45))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_800))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(toggle_card(
-                    "exp-gateway",
-                    state.enable_gateway,
-                    false,
-                    "Utilizar Gateway de Área de Trabalho Remota (RD Gateway)",
-                    "Tunela a conexão RDP através de um servidor RD Gateway corporativo",
-                    cx.listener(|this, checked, _, cx| {
-                        if let Some(m) = &mut this.connection_modal {
-                            m.enable_gateway = *checked;
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .when(state.enable_gateway, |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(field_label("Nome do Servidor Gateway"))
-                                    .child(input_container(
-                                        Input::new(&state.gateway_hostname_input)
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .into_any_element(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(field_label("Usuário do Gateway (opcional)"))
-                                    .child(input_container(
-                                        Input::new(&state.gateway_username_input)
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .into_any_element(),
-                                    )),
-                            ),
-                    )
-                }),
-        )
-        // Auto-connect on startup
-        .child(
-            div()
-                .p(px(16.))
-                .rounded(px(12.))
-                .bg(theme::color_alpha(theme::BG_SLATE_950, 0.45))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SLATE_800))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(toggle_card(
-                    "exp-auto-connect",
-                    state.auto_connect,
-                    false,
-                    "Conectar automaticamente ao iniciar",
-                    "Abre esta conexão automaticamente quando o Windows RDP Manager for iniciado",
-                    cx.listener(|this, checked, _, cx| {
-                        if let Some(m) = &mut this.connection_modal {
-                            m.auto_connect = *checked;
-                            cx.notify();
-                        }
-                    }),
-                ))
-                .when(state.auto_connect, |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(field_label("Modo de Abertura Automática"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .gap(px(6.))
-                                    .children(auto_connect_modes.iter().enumerate().map(
-                                        |(i, &(mode, label, _))| {
-                                            option_pill(
-                                                ("autoconnect-opt", i),
-                                                label,
-                                                state.auto_connect_mode == mode,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if let Some(m) = &mut this.connection_modal {
-                                                        m.auto_connect_mode = mode;
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            )
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme::TEXT_SLATE_400))
-                                    .child(auto_connect_desc),
-                            ),
-                    )
-                }),
-        )
-        .into_any_element()
-}
+            update(cx, |m, checked: &bool| m.admin_console = *checked),
+            p,
+        ),
+    ];
 
-fn scaling_mode_card(
-    id: &'static str,
-    icon: IconName,
-    mode: ScalingMode,
-    icon_color: u32,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
+    let mut startup = vec![toggle_row(
+        "exp-auto-connect",
+        glyph::PLAY,
+        "Conectar ao iniciar",
+        "Abre esta conexão quando o app for iniciado",
+        state.auto_connect,
+        false,
+        update(cx, |m, checked: &bool| m.auto_connect = *checked),
+        p,
+    )];
+    if state.auto_connect {
+        startup.push(
+            setting_row(
+                glyph::OPEN_WINDOW,
+                "Abrir como",
+                "",
+                Some(select(
+                    "exp-auto-connect-mode",
+                    220.,
+                    labels(&AUTO_CONNECT_MODES),
+                    position(&AUTO_CONNECT_MODES, &state.auto_connect_mode),
+                    update(cx, |m, index: &usize| {
+                        m.auto_connect_mode = AUTO_CONNECT_MODES[*index].0
+                    }),
+                    p,
+                )),
+                p,
+            )
+            .into_any_element(),
+        );
+    }
+
+    let mut gateway = vec![toggle_row(
+        "exp-gateway",
+        glyph::SYNC,
+        "Usar um gateway (RD Gateway)",
+        "Conecta por meio de um servidor da empresa",
+        state.enable_gateway,
+        false,
+        update(cx, |m, checked: &bool| m.enable_gateway = *checked),
+        p,
+    )];
+    if state.enable_gateway {
+        gateway.push(
+            div()
+                .p(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(field(
+                    "Servidor do gateway",
+                    text_input(&state.gateway_hostname_input, p),
+                    p,
+                ))
+                .child(field(
+                    "Usuário do gateway (opcional)",
+                    text_input(&state.gateway_username_input, p),
+                    p,
+                ))
+                .into_any_element(),
+        );
+    }
+
     div()
-        .id(id)
-        .p(px(12.))
-        .rounded(px(12.))
-        .border_1()
-        .cursor_pointer()
-        .when(active, |s| {
-            s.bg(theme::color_alpha(theme::BLUE_600, 0.12))
-                .border_color(rgb(theme::BLUE_500))
-                .text_color(rgb(theme::TEXT_WHITE))
-        })
-        .when(!active, |s| {
-            s.bg(rgb(theme::BG_SLATE_900))
-                .border_color(rgb(theme::BORDER_SLATE_800))
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .hover(|h| h.border_color(rgb(theme::BORDER_SLATE_700)))
-        })
-        .on_click(on_click)
         .flex()
         .flex_col()
-        .gap(px(6.))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .child(Icon::new(icon).size(px(15.)).text_color(rgb(icon_color)))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .child(mode.label()),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(11.))
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .child(mode.description()),
-        )
-        .into_any_element()
-}
-
-fn screen_mode_card(
-    id: &'static str,
-    title: &'static str,
-    desc: &'static str,
-    icon_color: u32,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .p(px(12.))
-        .rounded(px(12.))
-        .border_1()
-        .cursor_pointer()
-        .when(active, |s| {
-            s.bg(theme::color_alpha(theme::BLUE_600, 0.12))
-                .border_color(rgb(theme::BLUE_500))
-                .text_color(rgb(theme::TEXT_WHITE))
-        })
-        .when(!active, |s| {
-            s.bg(rgb(theme::BG_SLATE_900))
-                .border_color(rgb(theme::BORDER_SLATE_800))
-                .text_color(rgb(theme::TEXT_SLATE_400))
-                .hover(|h| h.border_color(rgb(theme::BORDER_SLATE_700)))
-        })
-        .on_click(on_click)
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(12.))
-        .child(
-            Icon::new(IconName::Monitor)
-                .size(px(18.))
-                .text_color(rgb(icon_color)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme::TEXT_SLATE_400))
-                        .child(desc),
-                ),
-        )
-        .into_any_element()
-}
-
-fn option_pill(
-    id: (&'static str, usize),
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(8.))
-        .border_1()
-        .text_xs()
-        .cursor_pointer()
-        .when(active, |s| {
-            s.bg(rgb(theme::BLUE_600))
-                .border_color(rgb(theme::BLUE_500))
-                .text_color(rgb(theme::TEXT_WHITE))
-        })
-        .when(!active, |s| {
-            s.bg(rgb(theme::BG_SLATE_900))
-                .border_color(rgb(theme::BORDER_SLATE_700))
-                .text_color(rgb(theme::TEXT_SLATE_300))
-                .hover(|h| h.border_color(rgb(theme::TEXT_SLATE_500)))
-        })
-        .on_click(on_click)
-        .child(label)
+        .gap(px(18.))
+        .child(section("Rede", rows_card(network, p)))
+        .child(section("Inicialização", rows_card(startup, p)))
+        .child(section("Gateway", rows_card(gateway, p)))
         .into_any_element()
 }

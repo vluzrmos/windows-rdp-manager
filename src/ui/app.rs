@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -10,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowHandle, WindowOptions, div, px, rgb,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, px,
 };
 
 use crate::build_info;
@@ -32,7 +33,7 @@ use crate::ui::connection_grid::{
 };
 use crate::ui::connection_list::render_connection_list;
 use crate::ui::detached_window::{DetachedSessionWindow, session_window_title};
-use crate::ui::header::render_header;
+use crate::ui::header::{CONTENT_PADDING, render_header};
 use crate::ui::rdp_session::RdpSession;
 use crate::ui::modals::about_modal::render_about_modal;
 use crate::ui::modals::connection_modal::{ConnectionModalState, render_connection_modal};
@@ -77,6 +78,7 @@ pub struct RdpManagerApp {
     pub settings: AppSettings,
     pub selected_group: String,
     pub selected_tag: Option<String>,
+    pub show_all_tags: bool,
     pub search_query: String,
     pub search_input: Entity<InputState>,
     pub view_mode: ViewMode,
@@ -89,10 +91,9 @@ pub struct RdpManagerApp {
     pub detached_windows: HashMap<String, WindowHandle<DetachedSessionWindow>>,
     pub connecting_ids: HashSet<String>,
 
-    pub ping_results: HashMap<String, PingResult>,
+    ping_results: HashMap<String, PingResult>,
     pub is_checking_ping: bool,
     pub open_card_menu_id: Option<String>,
-    pub hovered_card_menu_id: Option<String>,
 
     // Modals
     pub connection_modal: Option<ConnectionModalState>,
@@ -113,7 +114,15 @@ pub struct RdpManagerApp {
     toast_seq: u64,
     ping_timer_gen: u64,
     focus_handle: FocusHandle,
+    /// Prende o Tab dentro do diálogo aberto.
+    modal_focus: FocusHandle,
+    modal_was_open: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Inclui sempre a porta, ao contrário do endereço mostrado na tela.
+fn ping_key(host: &str, port: u16) -> String {
+    format!("{host}:{port}")
 }
 
 impl RdpManagerApp {
@@ -132,7 +141,7 @@ impl RdpManagerApp {
 
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Buscar por nome, host, usuário ou grupo...")
+                .placeholder("Buscar conexões")
         });
 
         let sub = cx.subscribe(&search_input, |this, state, event: &InputEvent, cx| {
@@ -145,6 +154,23 @@ impl RdpManagerApp {
         let opened_size = opening_size(&storage, &WindowKey::Main, cx);
         let size_tracking =
             track_window_size(storage.clone(), WindowKey::Main, opened_size, window, cx);
+
+        let theme_tracking =
+            cx.observe_window_appearance(window, |_, _, cx| theme::sync_with_system(cx));
+        // O Windows não avisa quando só a cor de destaque muda.
+        let accent_tracking =
+            cx.observe_window_activation(window, |_, _, cx| theme::sync_with_system(cx));
+        // Sem foco na janela, os atalhos deixariam de funcionar quando o controle focado some.
+        let focus_tracking = cx.on_focus_lost(window, |this, window, cx| {
+            let focus = match &this.active_tab {
+                ActiveTab::Session(id) => this
+                    .sessions
+                    .get(id)
+                    .map(|session| session.read(cx).focus_handle.clone()),
+                ActiveTab::Connections => None,
+            };
+            window.focus(&focus.unwrap_or_else(|| this.focus_handle.clone()), cx);
+        });
 
         let focus_handle = cx.focus_handle();
         if !cli.hidden {
@@ -160,6 +186,7 @@ impl RdpManagerApp {
             settings,
             selected_group: GROUP_ALL.to_string(),
             selected_tag: None,
+            show_all_tags: false,
             search_query: String::new(),
             search_input,
             view_mode: ViewMode::Grid,
@@ -172,7 +199,6 @@ impl RdpManagerApp {
             ping_results: HashMap::new(),
             is_checking_ping: false,
             open_card_menu_id: None,
-            hovered_card_menu_id: None,
             connection_modal: None,
             password_modal: None,
             export_import_modal: None,
@@ -187,7 +213,15 @@ impl RdpManagerApp {
             toast_seq: 0,
             ping_timer_gen: 0,
             focus_handle,
-            _subscriptions: vec![sub, size_tracking],
+            modal_focus: cx.focus_handle(),
+            modal_was_open: false,
+            _subscriptions: vec![
+                sub,
+                size_tracking,
+                theme_tracking,
+                accent_tracking,
+                focus_tracking,
+            ],
         };
 
         app.sync_jump_list_and_tray();
@@ -686,7 +720,7 @@ impl RdpManagerApp {
 
     /// Resolução inicial da sessão remota para o tamanho com que a janela destacada vai abrir.
     fn detached_viewport(&self, id: &str, cx: &Context<Self>) -> (u16, u16) {
-        const CHROME_HEIGHT: u32 = 40;
+        const CHROME_HEIGHT: u32 = TITLE_BAR_HEIGHT as u32;
         let opened = opening_size(&self.storage, &WindowKey::Connection(id.to_string()), cx);
         let WindowSize { width, height, .. } = opened;
         let (w, h) = available_area(cx)
@@ -1031,7 +1065,7 @@ impl RdpManagerApp {
                 continue;
             }
             let port = c.effective_port();
-            unique.insert(format!("{}:{}", c.host, port), (c.host.clone(), port));
+            unique.insert(ping_key(&c.host, port), (c.host.clone(), port));
         }
         let targets: Vec<(String, u16)> = unique.into_values().collect();
         if targets.is_empty() {
@@ -1048,14 +1082,23 @@ impl RdpManagerApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 for r in results {
-                    let key = format!("{}:{}", r.host, r.port);
-                    app.ping_results.insert(key, r);
+                    app.add_ping_result(r);
                 }
                 app.is_checking_ping = false;
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub fn add_ping_result(&mut self, result: PingResult) {
+        self.ping_results
+            .insert(ping_key(&result.host, result.port), result);
+    }
+
+    pub fn ping_result(&self, conn: &RdpConnection) -> Option<&PingResult> {
+        self.ping_results
+            .get(&ping_key(&conn.host, conn.effective_port()))
     }
 
     fn restart_auto_ping_timer(&mut self, cx: &mut Context<Self>) {
@@ -1558,7 +1601,14 @@ impl RdpManagerApp {
 
     pub fn close_card_menu(&mut self) {
         self.open_card_menu_id = None;
-        self.hovered_card_menu_id = None;
+    }
+
+    pub fn toggle_tag(&mut self, tag: &str) {
+        self.selected_tag = if self.selected_tag.as_deref() == Some(tag) {
+            None
+        } else {
+            Some(tag.to_string())
+        };
     }
 
     pub fn has_open_modal(&self) -> bool {
@@ -1593,8 +1643,56 @@ impl RdpManagerApp {
     }
 }
 
+impl RdpManagerApp {
+    fn render_modals(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.has_open_modal();
+        if open && !self.modal_was_open {
+            cx.on_next_frame(window, |this, window, cx| {
+                if this.has_open_modal() && !this.modal_focus.contains_focused(window, cx) {
+                    window.focus(&this.modal_focus, cx);
+                }
+            });
+        }
+        self.modal_was_open = open;
+        if !open {
+            return None;
+        }
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .when_some(self.connection_modal.as_ref(), |el, modal| {
+                    el.child(render_connection_modal(modal, cx))
+                })
+                .when_some(self.password_modal.as_ref(), |el, modal| {
+                    el.child(render_password_modal(modal, cx))
+                })
+                .when_some(self.export_import_modal.as_ref(), |el, modal| {
+                    el.child(render_export_import_modal(modal, cx))
+                })
+                .when_some(self.settings_modal.as_ref(), |el, modal| {
+                    let is_checking = matches!(self.update_status, UpdateStatus::Checking);
+                    el.child(render_settings_modal(modal, is_checking, cx))
+                })
+                .when(self.is_about_open, |el| {
+                    el.child(render_about_modal(self, cx))
+                })
+                .when(self.is_update_modal_open, |el| {
+                    el.child(render_update_modal(self, cx))
+                })
+                .when_some(self.connection_to_delete.as_ref(), |el, target_id| {
+                    el.child(render_delete_confirm_modal(self, target_id, cx))
+                })
+                .focus_trap("modal-layer", &self.modal_focus)
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for RdpManagerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(cx);
         let active_session_view: Option<AnyElement> = match &self.active_tab {
             ActiveTab::Session(active_id) => self
                 .sessions
@@ -1619,7 +1717,7 @@ impl Render for RdpManagerApp {
         } else if self.view_mode == ViewMode::Grid {
             render_connection_grid(self, &filtered, window, cx)
         } else {
-            render_connection_list(self, &filtered, cx)
+            render_connection_list(self, &filtered, window, cx)
         };
 
         div()
@@ -1630,8 +1728,7 @@ impl Render for RdpManagerApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(theme::BG_SHELL))
-            .text_color(rgb(theme::TEXT_SLATE_100))
+            .text_color(p.text)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 if !matches!(this.active_tab, ActiveTab::Session(_)) {
                     this.search_input.update(cx, |s, cx| s.focus(window, cx));
@@ -1687,43 +1784,23 @@ impl Render for RdpManagerApp {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .bg(rgb(theme::BG_MAIN))
-                            .child(render_header(self, cx))
+                            .child(render_header(self, window, cx))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
                                     .overflow_y_scrollbar()
-                                    .p(px(24.))
+                                    .px(px(CONTENT_PADDING))
+                                    .pb(px(CONTENT_PADDING))
                                     .child(main_content),
                             ),
                     )
                     .into_any_element(),
             })
-            // Modals
-            .when_some(self.connection_modal.as_ref(), |el, modal| {
-                el.child(render_connection_modal(modal, cx))
-            })
-            .when_some(self.password_modal.as_ref(), |el, modal| {
-                el.child(render_password_modal(modal, cx))
-            })
-            .when_some(self.export_import_modal.as_ref(), |el, modal| {
-                el.child(render_export_import_modal(modal, cx))
-            })
-            .when_some(self.settings_modal.as_ref(), |el, modal| {
-                let is_checking = matches!(self.update_status, UpdateStatus::Checking);
-                el.child(render_settings_modal(modal, is_checking, cx))
-            })
-            .when(self.is_about_open, |el| el.child(render_about_modal(self, cx)))
-            .when(self.is_update_modal_open, |el| {
-                el.child(render_update_modal(self, cx))
-            })
-            .when_some(self.connection_to_delete.as_ref(), |el, target_id| {
-                el.child(render_delete_confirm_modal(target_id, cx))
-            })
+            .children(self.render_modals(window, cx))
             .when_some(self.toast.as_ref(), |el, toast| {
-                el.child(render_toast(toast))
+                el.child(render_toast(toast, &p))
             })
             .into_any_element()
     }

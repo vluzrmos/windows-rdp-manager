@@ -2,7 +2,20 @@
 
 Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis de Área de Trabalho Remota (**RDP**) no Windows, com cliente RDP embutido em Rust puro (**IronRDP**) em abas e janelas desassociadas — em um único executável, sem depender de `mstsc.exe` ou runtimes externos.
 
-![Dashboard Principal - Windows RDP Manager](docs/screenshots/dashboard.svg)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.svg">
+  <img alt="Tela principal do Windows RDP Manager" src="docs/screenshots/dashboard-dark.svg">
+</picture>
+
+<details>
+<summary>Mais telas</summary>
+
+![Conexões em lista](docs/screenshots/02-dashboard-list.png)
+![Editor de conexão](docs/screenshots/03-connection-modal.png)
+![Tela e imagem da conexão](docs/screenshots/04-connection-display.png)
+![Configurações](docs/screenshots/05-settings-modal.png)
+
+</details>
 
 ---
 
@@ -13,13 +26,14 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
    - A chave de criptografia é vinculada à sua conta de usuário do Windows e ao hardware da máquina. Para migrar senhas da versão v1 (Electron), utilize **Backup & Exportar (`.rdpbackup`)** antes de importar na versão atual.
 2. **Credenciais Apenas em Memória (IronRDP)**:
    - As senhas descriptografadas são mantidas exclusivamente em memória (limpas com `zeroize` ao encerrar a sessão) e entregues diretamente ao cliente **IronRDP** (TLS / CredSSP NLA), sem gravar no Windows Credential Manager, sem exposição em linha de comando e sem gerar arquivos `.rdp` temporários.
-3. **Backup e Exportação com Senha Mestra (AES-256-GCM + PBKDF2)**:
-   - Exportação e importação `.rdpbackup` com chave derivada por PBKDF2-HMAC-SHA256 (100.000 iterações) e cifra autenticada AES-256-GCM.
+3. **Backup e Exportação com Senha Mestra (AES-256-GCM + Argon2id)**:
+   - Exportação e importação `.rdpbackup` com chave derivada por Argon2id e cifra autenticada AES-256-GCM. Backups antigos (PBKDF2-HMAC-SHA256) continuam sendo importados.
 
 ---
 
 ## 🚀 Funcionalidades
 
+- 🎨 **Interface no estilo do Windows 11**: acompanha o tema claro ou escuro, a cor de destaque e o fundo Mica do sistema, inclusive quando você os troca com o app aberto. No Windows 10, usa fundo sólido.
 - ⚡ **Cliente RDP Embutido em Abas (IronRDP)**:
   - Múltiplas sessões simultâneas em abas dentro do próprio aplicativo, com barra de controles (Smart Sizing, Reconectar, Tela Cheia, Desassociar e Desconectar).
   - **Janelas Desassociadas e Tela Cheia Nativa**: desassocie qualquer sessão para uma janela independente ou abra em tela cheia com barra flutuante arrastável (exibindo status, nome, `host:porta`, Minimizar e controles rápidos).
@@ -29,10 +43,10 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
   - Repasse de atalhos do sistema (`Win`, `Alt+Tab`, `Ctrl`, `Alt`) para a sessão remota via hook `WH_KEYBOARD_LL` quando em foco.
   - Cursor remoto nativo (`HCURSOR`) atualizado dinamicamente pelo servidor.
   - Clipboard bidirecional (texto, imagens e arquivos entre host e sessão remota), redirecionamento de áudio e suporte a `RDPDR` (unidades/impressoras).
-- 🔊 **Som e Microfone por Conexão**: botões na barra da sessão (aba, janela separada e tela cheia) para ativar/desativar o som, ajustar o volume e ativar/desativar o microfone sem reconectar. Em Configurações, escolha o dispositivo de saída e o microfone, ou deixe em "Dispositivo Padrão" para acompanhar o que o Windows estiver usando.
+- 🔊 **Som e Microfone por Conexão**: botões na barra da sessão (aba, janela separada e tela cheia) para ativar/desativar o som, ajustar o volume e ativar/desativar o microfone sem reconectar. Em Configurações, escolha o dispositivo de saída e o microfone, ou deixe em "Dispositivo padrão" para acompanhar o que o Windows estiver usando.
 - 🎯 **Verificador de Porta TCP (Ping 3389)**: teste em lote concorrente, manual (`F5`) ou periódico configurável.
 - 🖥️ **Configurações de Tela e Auto-conexão**: Tela Cheia, janela/aba, resoluções personalizadas, Smart Sizing, redimensionamento dinâmico, profundidade de cor e auto-conexão ao iniciar o app.
-- 📁 **Organização por Grupos, Favoritos e Tags**: categorização, busca instantânea (`Ctrl + K`), visão em Grade de Cards ou Tabela Densa.
+- 📁 **Organização por Grupos, Favoritos e Tags**: categorização, busca instantânea (`Ctrl + K`), visão em grade ou em lista.
 - 🔔 **Bandeja do Sistema e Jump List**: minimização/fechamento para a bandeja, menu dinâmico de recentes e conexões, inicialização com o Windows (`--hidden`), instância única via Mutex/Named Pipe e Jump List nativa da barra de tarefas.
 - 🌐 **RD Gateway e Domínio**: suporte a conexão via Remote Desktop Gateway e autenticação com domínio.
 
@@ -72,17 +86,20 @@ O executável único gerado fica em:
 
 As releases publicadas no GitHub Actions incluem o instalador/atualizador one-click (`-setup.exe`, Inno Setup em `build/installer.iss`, que atualiza versões instaladas no sistema e migra instalações antigas da v1) e o executável portátil único (`.exe`, sem necessidade de instalação ou extração).
 
-### Imagem de apresentação
+### Imagens e ícone
 
 ```powershell
-# Recria docs/screenshots/dashboard.svg (requer PowerShell 7)
+# Recria docs/screenshots/dashboard-dark.svg e dashboard-light.svg (requer PowerShell 7)
 pwsh scripts/generate-readme-svg.ps1
 
-# Captura o app real em target/dashboard-reference.png, para comparar com o SVG
-pwsh scripts/generate-screenshots.ps1
+# Captura uma tela do app real em target/screenshots/ (-Screen e -Theme escolhem qual)
+pwsh scripts/generate-screenshots.ps1 -Screen settings -Theme light
+
+# Recria os PNG e ICO do aplicativo a partir de assets/icon.svg
+pwsh scripts/generate-icon.ps1
 ```
 
-O SVG é desenhado pelo script, não capturado: se a interface mudar, compare com a captura e ajuste as medidas nele. A captura abre o app com as conexões fictícias de `examples/screenshot.rs` em uma pasta temporária. Nenhum dos dois usa os dados ou a instância do aplicativo instalado.
+Os SVG são desenhados pelo script, não capturados: se a interface mudar, compare com a captura e ajuste as medidas nele. A captura abre o app com as conexões fictícias de `examples/screenshot.rs` em uma pasta temporária. Nenhum deles usa os dados ou a instância do aplicativo instalado.
 
 ---
 

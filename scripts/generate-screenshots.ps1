@@ -1,22 +1,29 @@
 <#
 .SYNOPSIS
-  Captura a tela principal em alta resolução, como referência para generate-readme-svg.ps1.
+  Captura uma tela do app em alta resolução, para conferir a interface e a imagem do README.
 .DESCRIPTION
   Compila e abre examples/screenshot.rs (app real, com dados fictícios em pasta temporária),
   renderiza a janela na escala pedida, mesmo em monitor comum, e salva só a área do app.
   Não usa os dados nem a instância do aplicativo instalado. Requer PowerShell 7 (pwsh).
 .EXAMPLE
   pwsh scripts/generate-screenshots.ps1
+.EXAMPLE
+  pwsh scripts/generate-screenshots.ps1 -Screen settings -Theme light
 #>
 param(
+    [ValidateSet('grid', 'list', 'menu', 'edit', 'edit-display', 'edit-resources', 'edit-advanced', 'settings',
+        'backup', 'about', 'password', 'delete', 'update', 'session', 'session-ended', 'session-fullscreen')]
+    [string]$Screen = 'grid',
+    [ValidateSet('dark', 'light')][string]$Theme = 'dark',
     [int]$Width = 1120,
     [int]$Height = 680,
     [ValidateRange(1, 4)][int]$Scale = 2,
-    [string]$Output = (Join-Path $PSScriptRoot '..\target\dashboard-reference.png')
+    [string]$Output = (Join-Path $PSScriptRoot "..\target\screenshots\$Screen-$Theme.png")
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Output = [IO.Path]::GetFullPath($Output)
+[void](New-Item -ItemType Directory -Force (Split-Path $Output))
 
 Add-Type -AssemblyName System.Drawing.Common
 Add-Type @'
@@ -45,13 +52,13 @@ try {
 } finally { Pop-Location }
 
 $targetDir = $env:CARGO_TARGET_DIR ? $env:CARGO_TARGET_DIR : (Join-Path $root 'target')
-$process = Start-Process (Join-Path $targetDir 'debug\examples\screenshot.exe') -PassThru -WindowStyle Hidden
+$process = Start-Process (Join-Path $targetDir 'debug\examples\screenshot.exe') -ArgumentList $Screen, $Theme -PassThru -WindowStyle Hidden
 try {
     $hwnd = [IntPtr]::Zero
     for ($i = 0; $i -lt 75 -and $hwnd -eq [IntPtr]::Zero; $i++) {
         Start-Sleep -Milliseconds 200
         if ($process.HasExited) { throw 'O exemplo encerrou antes de abrir a janela.' }
-        $hwnd = [Shot]::FindWindow([NullString]::Value, 'rdp-manager-screenshot')
+        $hwnd = [Shot]::FindWindow([NullString]::Value, "rdp-manager-screenshot-$Screen-$Theme")
     }
     if ($hwnd -eq [IntPtr]::Zero) { throw 'Janela não encontrada.' }
     Start-Sleep -Milliseconds 800
@@ -82,7 +89,7 @@ try {
         throw "Área do app ficou com $($client.R)x$($client.B); esperado ${w}x${h}."
     }
 
-    # Leva o mouse virtual a uma área vazia, para nenhum card sair realçado (WM_MOUSEMOVE).
+    # Leva o mouse virtual a uma área vazia, para nenhum item sair realçado (WM_MOUSEMOVE).
     [void][Shot]::PostMessage($hwnd, 0x0200, [IntPtr]0, [IntPtr]((($h - 8) -shl 16) -bor ($w - 8)))
     Start-Sleep -Milliseconds 300
 

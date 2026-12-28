@@ -55,8 +55,8 @@ impl ScalingMode {
     pub const fn label(self) -> &'static str {
         match self {
             ScalingMode::RealScale => "Escala real",
-            ScalingMode::FitWindow => "Ajustar à Janela",
-            ScalingMode::AutoResize => "Ajuste Automático",
+            ScalingMode::FitWindow => "Ajustar à janela",
+            ScalingMode::AutoResize => "Ajuste automático",
         }
     }
 
