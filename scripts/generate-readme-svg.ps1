@@ -119,6 +119,8 @@ $cards = @(
 $online = @($cards | Where-Object { $_.ping }).Count
 $logo = (Get-Content (Join-Path $root 'assets\icon.svg') -Raw) -replace '(?s)^<svg[^>]*>|</svg>\s*$|\r?\n\s*', ''
 
+$dock = (Get-Content (Join-Path $root 'assets\dock-top.svg') -Raw) -replace '(?s)^<svg[^>]*>|</svg>\s*$|\r?\n\s*', ''
+
 function Write-Dashboard($c) {
     Rect 0 0 $W $H 0 $c.bg
 
@@ -146,9 +148,18 @@ function Write-Dashboard($c) {
         Nav 'FOLDER' $group.Name $group.Count $y
         $y += 40
     }
-    Nav 'BACKUP' 'Backup e exportação' $null ($H - 106)
-    Nav 'SETTINGS' 'Configurações' $null ($H - 66)
-    Nav 'INFO' 'Sobre' $null ($H - 26)
+    Nav 'BACKUP' 'Backup e exportação' $null ($H - 146)
+    Nav 'SETTINGS' 'Configurações' $null ($H - 106)
+    Nav 'INFO' 'Sobre' $null ($H - 66)
+    Rect 8 ($H - 40) 240 32 4 $c.control $c.stroke
+    Rect 167.7 ($H - 39) 79.3 30 4 $c.hover
+    $x = 48.7
+    foreach ($option in @('SUN', 'Claro'), @('MOON', 'Escuro'), @('LAPTOP', 'Sistema')) {
+        $left = $x - (20 + (Measure-Label $option[1] 12 'Normal')) / 2
+        Icon $option[0] ($left + 7) ($H - 24) 14 ($option[0] -eq 'LAPTOP' ? $c.accent : $c.text)
+        Label $option[1] ($left + 20) ($H - 24) 12 $c.text
+        $x += 79.3
+    }
 
     # Cabeçalho
     Label 'Todas as conexões' 280 67 20 $c.text 'Title'
@@ -156,7 +167,7 @@ function Write-Dashboard($c) {
     Rect 807 59 32 32 4 $c.control $c.stroke
     Icon 'REFRESH' 823 75 14 $c.text
     Rect 847 59 32 32 4 $c.control $c.stroke
-    Icon 'DOCK' 863 75 14 $c.text
+    Add "<g transform=`"translate(856 68) scale(0.875)`" fill=`"none`"$(Paint 'stroke' $c.text)>$dock</g>"
     Rect 887 59 62 32 4 $c.control $c.stroke
     Rect 888 60 30 30 4 $c.hover
     Icon 'GRID' 903 75 14 $c.accent

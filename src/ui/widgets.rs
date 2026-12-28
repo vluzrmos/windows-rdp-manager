@@ -1,5 +1,6 @@
 //! Controles no estilo Fluent compartilhados pelas telas.
 
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -28,7 +29,8 @@ pub mod glyph {
     pub const COPY: &str = "\u{E8C8}";
     pub const CROP: &str = "\u{E7A8}";
     pub const DELETE: &str = "\u{E74D}";
-    pub const DOCK: &str = "\u{E90D}";
+    /// Desenho próprio, não um caractere da fonte.
+    pub const DOCK: &str = crate::ui::assets::DOCK_TOP;
     pub const DOWNLOAD: &str = "\u{E896}";
     pub const DRIVE: &str = "\u{EDA2}";
     pub const DUPLICATE: &str = "\u{F413}";
@@ -41,6 +43,7 @@ pub mod glyph {
     pub const FULLSCREEN: &str = "\u{E740}";
     pub const GRID: &str = "\u{F0E2}";
     pub const INFO: &str = "\u{E946}";
+    pub const LAPTOP: &str = "\u{E770}";
     pub const LIST: &str = "\u{E8FD}";
     pub const LOCK: &str = "\u{E72E}";
     pub const MAXIMIZE: &str = "\u{E922}";
@@ -48,6 +51,7 @@ pub mod glyph {
     pub const MIC_OFF: &str = "\u{F781}";
     pub const MINIMIZE: &str = "\u{E921}";
     pub const MONITOR: &str = "\u{E7F4}";
+    pub const MOON: &str = "\u{E708}";
     pub const MORE: &str = "\u{E712}";
     pub const NETWORK: &str = "\u{E968}";
     pub const OPEN_WINDOW: &str = "\u{E8A7}";
@@ -63,6 +67,7 @@ pub mod glyph {
     pub const STAR: &str = "\u{E734}";
     pub const STAR_FILLED: &str = "\u{E735}";
     pub const STOP: &str = "\u{E71A}";
+    pub const SUN: &str = "\u{E706}";
     pub const SYNC: &str = "\u{E895}";
     pub const TEST: &str = "\u{E9D9}";
     pub const TIMER: &str = "\u{E916}";
@@ -86,7 +91,13 @@ pub fn icon(glyph: &'static str, size: f32) -> Div {
         .font_weight(FontWeight::NORMAL)
         .text_size(px(size))
         .line_height(relative(1.))
-        .child(glyph)
+        .map(|el| {
+            if glyph.ends_with(".svg") {
+                el.child(Icon::empty().path(glyph).size(px(size)))
+            } else {
+                el.child(glyph)
+            }
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +214,18 @@ pub fn icon_button(
     p: &Palette,
 ) -> Stateful<Div> {
     control(id, kind, p).size(px(size)).child(icon(glyph, 14.))
+}
+
+/// Moldura de um grupo de botões em que só um fica selecionado.
+pub fn segmented(p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .rounded(px(CONTROL_RADIUS))
+        .bg(p.control)
+        .border_1()
+        .border_color(p.stroke)
 }
 
 pub fn card(p: &Palette) -> Div {

@@ -6,7 +6,7 @@ use gpui_kit::{
     WindowControlArea, div, img, px,
 };
 
-use crate::platform::AppEvent;
+use crate::platform::{AppEvent, window_control};
 use crate::ui::rdp_session::{RdpSession, ToolTone, status_badge_info, tool_button};
 use crate::ui::theme;
 use crate::ui::title_bar::{TITLE_BAR_HEIGHT, caption_buttons, small_app_icon_image};
@@ -65,6 +65,7 @@ impl DetachedSessionWindow {
 
         let native_title = session_window_title(&session.read(cx).conn);
         window.set_window_title(&native_title);
+        window_control::set_dark_frame(window, theme::palette(cx).dark);
 
         Self {
             session_id,

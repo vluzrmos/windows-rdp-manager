@@ -8,9 +8,12 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::models::ThemePreference;
 use crate::ui::app::{GROUP_ALL, GROUP_FAVORITES, RdpManagerApp};
 use crate::ui::theme::{self, Palette};
-use crate::ui::widgets::{ButtonKind, COMPACT_HEIGHT, control, glyph, icon, icon_button};
+use crate::ui::widgets::{
+    ButtonKind, COMPACT_HEIGHT, CONTROL_HEIGHT, control, glyph, icon, icon_button, segmented,
+};
 
 pub const SIDEBAR_WIDTH: f32 = 256.;
 const ITEM_HEIGHT: f32 = 36.;
@@ -151,8 +154,49 @@ pub fn render_sidebar(app: &RdpManagerApp, cx: &mut Context<RdpManagerApp>) -> A
                     false,
                     &p,
                     cx.listener(|this, _, _, cx| this.open_about_modal(cx)),
-                )),
+                ))
+                .child(render_theme_switch(app, &p, cx)),
         )
+        .into_any_element()
+}
+
+fn render_theme_switch(
+    app: &RdpManagerApp,
+    p: &Palette,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    let option = |id: &'static str, glyph: &'static str, label: &'static str, theme| {
+        let selected = app.settings.theme == theme;
+        control(id, ButtonKind::Subtle, p)
+            .flex_1()
+            .h(px(CONTROL_HEIGHT - 2.))
+            .gap(px(6.))
+            .text_xs()
+            .when(selected, |el| el.bg(p.control_hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_theme(theme, cx)))
+            .child(icon(glyph, 14.).when(selected, |el| el.text_color(p.accent)))
+            .child(label)
+    };
+    segmented(p)
+        .mt(px(4.))
+        .child(option(
+            "theme-light",
+            glyph::SUN,
+            "Claro",
+            ThemePreference::Light,
+        ))
+        .child(option(
+            "theme-dark",
+            glyph::MOON,
+            "Escuro",
+            ThemePreference::Dark,
+        ))
+        .child(option(
+            "theme-system",
+            glyph::LAPTOP,
+            "Sistema",
+            ThemePreference::System,
+        ))
         .into_any_element()
 }
 

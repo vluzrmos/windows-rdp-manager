@@ -15,6 +15,7 @@ use windows_rdp_manager::services::ensure_tls_crypto_provider;
 use windows_rdp_manager::services::storage::StorageService;
 use windows_rdp_manager::ui::actions::bind_keys;
 use windows_rdp_manager::ui::app::RdpManagerApp;
+use windows_rdp_manager::ui::assets::AppAssets;
 use windows_rdp_manager::ui::theme;
 use windows_rdp_manager::ui::window_size::{
     MAIN_MIN_SIZE, opening_bounds, opening_size, to_gpui_size,
@@ -38,11 +39,11 @@ fn main() {
     }
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(AppAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
-            theme::apply_system_theme(cx);
+            theme::apply_preference(storage.get_settings().theme, cx);
             bind_keys(cx);
 
             let tray = TrayController::new(event_tx.clone(), &initial_connections).ok();

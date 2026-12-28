@@ -238,7 +238,7 @@ fn main() {
     let (event_tx, event_rx) = async_channel::unbounded::<AppEvent>();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(windows_rdp_manager::ui::assets::AppAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);

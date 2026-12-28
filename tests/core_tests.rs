@@ -854,7 +854,7 @@ fn updater_backoff_calculation() {
 
 #[test]
 fn settings_update_defaults_and_backwards_compat() {
-    use windows_rdp_manager::models::AppSettings;
+    use windows_rdp_manager::models::{AppSettings, ThemePreference};
 
     // Default: verificação automática, atualização automática e segundo plano ativos
     let defaults = AppSettings::default();
@@ -869,6 +869,16 @@ fn settings_update_defaults_and_backwards_compat() {
     assert!(parsed.auto_check_updates);
     assert!(parsed.auto_update_enabled);
     assert!(parsed.auto_update_in_background);
+
+    // Sem tema salvo, acompanha o Windows; a escolha sobrevive a salvar e reabrir
+    assert_eq!(parsed.theme, ThemePreference::System);
+    let light = AppSettings {
+        theme: ThemePreference::Light,
+        ..parsed
+    };
+    let json = serde_json::to_string(&light).unwrap();
+    let reopened: AppSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(reopened.theme, ThemePreference::Light);
 
     // Desativando explicitamente
     let disabled_json = r#"{

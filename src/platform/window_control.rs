@@ -1,6 +1,7 @@
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
@@ -38,6 +39,22 @@ pub fn hwnd_from_window(window: &Window) -> Option<isize> {
     match handle.as_raw() {
         RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
         _ => None,
+    }
+}
+
+/// Tom da borda e do Mica da janela, que o Windows escolhe separado do conteúdo.
+pub fn set_dark_frame(window: &Window, dark: bool) {
+    let Some(hwnd) = hwnd_from_window(window) else {
+        return;
+    };
+    let enabled = windows::core::BOOL::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd as *mut core::ffi::c_void),
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &raw const enabled as *const _,
+            size_of_val(&enabled) as u32,
+        );
     }
 }
 

@@ -8,9 +8,21 @@ pub struct AudioDevice {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePreference {
+    Light,
+    Dark,
+    /// Acompanha o Windows.
+    #[default]
+    System,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub theme: ThemePreference,
     #[serde(default)]
     pub auto_check_ping: bool,
     #[serde(default = "default_ping_interval")]
@@ -57,6 +69,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            theme: ThemePreference::default(),
             auto_check_ping: false,
             ping_interval_minutes: 5,
             disable_ping_status: false,

@@ -33,7 +33,7 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 
 ## 🚀 Funcionalidades
 
-- 🎨 **Interface no estilo do Windows 11**: acompanha o tema claro ou escuro, a cor de destaque e o fundo Mica do sistema, inclusive quando você os troca com o app aberto. No Windows 10, usa fundo sólido.
+- 🎨 **Interface no estilo do Windows 11**: acompanha o tema claro ou escuro, a cor de destaque e o fundo Mica do sistema, inclusive quando você os troca com o app aberto. Os botões no canto inferior esquerdo fixam o tema **Claro** ou **Escuro**, ou voltam a seguir o **Sistema**. No Windows 10, usa fundo sólido.
 - ⚡ **Cliente RDP Embutido em Abas (IronRDP)**:
   - Múltiplas sessões simultâneas em abas dentro do próprio aplicativo, com barra de controles (Smart Sizing, Reconectar, Tela Cheia, Desassociar e Desconectar).
   - **Janelas Desassociadas e Tela Cheia Nativa**: desassocie qualquer sessão para uma janela independente ou abra em tela cheia com barra flutuante arrastável (exibindo status, nome, `host:porta`, Minimizar e controles rápidos).

@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::build_info;
 use crate::models::{
     AppSettings, AutoConnectMode, DEFAULT_RDP_PORT, PingResult, RdpConnection, ScreenMode,
-    WindowKey, WindowSize,
+    ThemePreference, WindowKey, WindowSize,
 };
 use crate::platform::single_instance::CliArgs;
 use crate::platform::tray::TrayController;
@@ -171,6 +171,8 @@ impl RdpManagerApp {
             };
             window.focus(&focus.unwrap_or_else(|| this.focus_handle.clone()), cx);
         });
+
+        window_control::set_dark_frame(window, theme::palette(cx).dark);
 
         let focus_handle = cx.focus_handle();
         if !cli.hidden {
@@ -1504,6 +1506,28 @@ impl RdpManagerApp {
             });
         })
         .detach();
+    }
+
+    pub fn set_theme(&mut self, preference: ThemePreference, cx: &mut Context<Self>) {
+        if self.settings.theme == preference {
+            return;
+        }
+        let mut updated = self.settings.clone();
+        updated.theme = preference;
+        match self.storage.save_settings(updated) {
+            Ok(saved) => {
+                self.settings = saved;
+                theme::apply_preference(preference, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(
+                    format!("Erro ao salvar configurações: {err}"),
+                    ToastKind::Error,
+                    cx,
+                );
+            }
+        }
     }
 
     pub fn toggle_always_dock_connections(&mut self, cx: &mut Context<Self>) {

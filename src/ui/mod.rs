@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod app;
+pub mod assets;
 pub mod connection_grid;
 pub mod connection_list;
 pub mod connection_menu;

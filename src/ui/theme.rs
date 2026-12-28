@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, Rgba, WindowBackgroundAppearance, px, rgb};
 
-use crate::platform::system_theme;
+use crate::models::ThemePreference;
+use crate::platform::{system_theme, window_control};
 
 /// Fundo do botão de fechar e de ações destrutivas, nos dois temas.
 pub const DANGER_FILL: u32 = 0xc42b1c;
@@ -105,9 +106,13 @@ impl Palette {
         }
     }
 
-    /// Tema e cor de destaque selecionados agora nas Configurações do Windows.
-    pub fn from_system() -> Self {
-        let dark = system_theme::is_dark();
+    /// A cor de destaque é sempre a selecionada agora nas Configurações do Windows.
+    pub fn from_preference(preference: ThemePreference) -> Self {
+        let dark = match preference {
+            ThemePreference::Light => false,
+            ThemePreference::Dark => true,
+            ThemePreference::System => system_theme::is_dark(),
+        };
         Self::new(
             dark,
             system_theme::accent(dark),
@@ -137,7 +142,8 @@ fn readable_over(background: u32) -> u32 {
 
 struct ActiveTheme {
     palette: Palette,
-    follow_system: bool,
+    /// `None` em um tema fixo, que não acompanha nada do Windows.
+    preference: Option<ThemePreference>,
 }
 
 impl Global for ActiveTheme {}
@@ -149,29 +155,48 @@ pub fn palette(cx: &App) -> Palette {
     )
 }
 
-/// Aplica o tema do Windows; [`sync_with_system`] o mantém atualizado.
-pub fn apply_system_theme(cx: &mut App) {
-    apply(Palette::from_system(), true, cx);
+/// Aplica o tema escolhido; [`sync_with_system`] o mantém atualizado.
+pub fn apply_preference(preference: ThemePreference, cx: &mut App) {
+    apply(Palette::from_preference(preference), Some(preference), cx);
+    cx.refresh_windows();
+    sync_window_frames(cx);
 }
 
 /// Aplica um tema fixo, que não acompanha o Windows.
 pub fn apply_fixed_theme(palette: Palette, cx: &mut App) {
-    apply(palette, false, cx);
+    apply(palette, None, cx);
 }
 
 /// Acompanha uma troca de tema ou de cor de destaque feita com o app aberto.
 pub fn sync_with_system(cx: &mut App) {
-    let follows = cx
+    let Some(preference) = cx
         .try_global::<ActiveTheme>()
-        .is_some_and(|theme| theme.follow_system);
-    if !follows {
+        .and_then(|theme| theme.preference)
+    else {
         return;
-    }
-    let current = Palette::from_system();
+    };
+    let current = Palette::from_preference(preference);
     if current != palette(cx) {
-        apply(current, true, cx);
+        apply(current, Some(preference), cx);
         cx.refresh_windows();
     }
+    sync_window_frames(cx);
+}
+
+/// O GPUI volta a moldura para o tema do Windows logo depois de avisar que ele mudou, por isso
+/// o ajuste fica para depois do evento atual.
+fn sync_window_frames(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            let dark = palette(cx).dark;
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| {
+                    window_control::set_dark_frame(window, dark);
+                });
+            }
+        })
+    })
+    .detach();
 }
 
 pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
@@ -217,11 +242,11 @@ pub fn icon_font() -> &'static str {
     FONTS.get().map_or("Segoe MDL2 Assets", |fonts| fonts.icons)
 }
 
-fn apply(p: Palette, follow_system: bool, cx: &mut App) {
+fn apply(p: Palette, preference: Option<ThemePreference>, cx: &mut App) {
     let text_font = load_fonts(cx).text;
     cx.set_global(ActiveTheme {
         palette: p,
-        follow_system,
+        preference,
     });
 
     let mode = if p.dark {
@@ -301,9 +326,25 @@ mod tests {
     fn sync_restores_the_system_theme(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            apply(Palette::new(false, 0x123456, false), true, cx);
+            let system = ThemePreference::System;
+            apply(Palette::new(false, 0x123456, false), Some(system), cx);
             sync_with_system(cx);
-            assert_eq!(palette(cx), Palette::from_system());
+            assert_eq!(palette(cx), Palette::from_preference(system));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn chosen_theme_survives_a_system_change(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for (preference, dark) in [
+                (ThemePreference::Light, false),
+                (ThemePreference::Dark, true),
+            ] {
+                apply_preference(preference, cx);
+                sync_with_system(cx);
+                assert_eq!(palette(cx).dark, dark);
+            }
         });
     }
 }

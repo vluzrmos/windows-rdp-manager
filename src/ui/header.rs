@@ -13,7 +13,7 @@ use crate::ui::sidebar::SIDEBAR_WIDTH;
 use crate::ui::theme::{self, Palette};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, CONTROL_RADIUS, button, control, glyph, icon, icon_button,
-    key_caps, title,
+    key_caps, segmented, title,
 };
 
 pub const CONTENT_PADDING: f32 = 24.;
@@ -213,14 +213,7 @@ fn render_view_switch(
             }))
     };
 
-    div()
-        .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .rounded(px(CONTROL_RADIUS))
-        .bg(p.control)
-        .border_1()
-        .border_color(p.stroke)
+    segmented(p)
         .child(option(
             "view-grid-btn",
             glyph::GRID,
