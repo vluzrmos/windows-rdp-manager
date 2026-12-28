@@ -11,7 +11,7 @@
   pwsh scripts/generate-screenshots.ps1 -Screen settings -Theme light
 #>
 param(
-    [ValidateSet('grid', 'list', 'menu', 'edit', 'edit-display', 'edit-resources', 'edit-advanced', 'settings',
+    [ValidateSet('grid', 'list', 'inactive', 'inactive-list', 'menu', 'edit', 'edit-display', 'edit-resources', 'edit-advanced', 'settings',
         'backup', 'about', 'password', 'delete', 'update', 'session', 'session-ended', 'session-fullscreen')]
     [string]$Screen = 'grid',
     [ValidateSet('dark', 'light')][string]$Theme = 'dark',

@@ -71,6 +71,21 @@ impl StorageService {
         self.data_dir.join("window_state.json")
     }
 
+    fn last_version_file(&self) -> PathBuf {
+        self.data_dir.join("last_version.txt")
+    }
+
+    /// `true` só na primeira vez que o app abre em `version`.
+    pub fn take_first_run_of(&self, version: &str) -> bool {
+        let _guard = self.io_lock.lock().unwrap();
+        let file = self.last_version_file();
+        if fs::read_to_string(&file).is_ok_and(|last| last.trim() == version) {
+            return false;
+        }
+        // Sem conseguir gravar, não repete o aviso a cada abertura.
+        self.write_atomic(&file, version).is_ok()
+    }
+
     fn write_atomic(&self, path: &Path, content: &str) -> Result<()> {
         self.ensure_dir()?;
         let tmp_name = format!(

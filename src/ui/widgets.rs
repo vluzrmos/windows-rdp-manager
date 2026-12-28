@@ -93,6 +93,8 @@ pub fn icon(glyph: &'static str, size: f32) -> Div {
 pub enum ButtonKind {
     /// Ação principal: no máximo uma por tela.
     Accent,
+    /// Ação que se repete em cada item: entre a principal e a neutra.
+    Tonal,
     Standard,
     /// Sem moldura até o mouse passar.
     Subtle,
@@ -111,6 +113,21 @@ pub fn control(id: impl Into<ElementId>, kind: ButtonKind, p: &Palette) -> State
             p.accent.opacity(0.),
             p.on_accent,
         ),
+        ButtonKind::Tonal => {
+            // Mais opaco que isto, o texto perde contraste com o fundo.
+            let (fill, hover, pressed) = if p.dark {
+                (0.16, 0.20, 0.10)
+            } else {
+                (0.10, 0.15, 0.06)
+            };
+            (
+                p.accent.opacity(fill),
+                p.accent.opacity(hover),
+                p.accent.opacity(pressed),
+                p.accent.opacity(0.38),
+                p.accent,
+            )
+        }
         ButtonKind::Standard => (
             p.control,
             p.control_hover,

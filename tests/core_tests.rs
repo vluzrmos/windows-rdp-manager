@@ -1028,3 +1028,13 @@ fn remembered_window_size_fits_the_current_monitor() {
     assert_eq!(fit(10, 10, None), min);
     assert_eq!(fit(1000, 700, Some((600, 400))), min);
 }
+
+#[test]
+fn first_run_of_a_version_is_reported_once() {
+    let dir = TempDir::new().unwrap();
+    let open = |version| StorageService::with_dir(dir.path().to_path_buf()).take_first_run_of(version);
+    assert!(open("1.6.21"));
+    assert!(!open("1.6.21"));
+    assert!(open("1.6.22"));
+    assert!(!open("1.6.22"));
+}

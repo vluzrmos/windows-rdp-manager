@@ -5,7 +5,10 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
+use windows::Win32::UI::Shell::{
+    SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SetCurrentProcessExplicitAppUserModelID,
+    ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
     SW_HIDE, SW_MAXIMIZE, SW_NORMAL, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow,
@@ -22,6 +25,12 @@ pub fn set_app_user_model_id() {
     unsafe {
         let _ = SetCurrentProcessExplicitAppUserModelID(&app_id);
     }
+}
+
+/// Pede ao Explorer que releia os ícones. O cache dele é por caminho do arquivo, então um
+/// executável atualizado no mesmo lugar continuaria com o ícone anterior.
+pub fn refresh_shell_icons() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) }
 }
 
 pub fn hwnd_from_window(window: &Window) -> Option<isize> {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{AppContext, QuitMode, TitlebarOptions, WindowOptions};
 
+use windows_rdp_manager::build_info::APP_VERSION;
 use windows_rdp_manager::models::WindowKey;
 use windows_rdp_manager::platform::app_identity::APP_NAME;
 use windows_rdp_manager::platform::single_instance::{CliArgs, try_acquire_or_forward};
@@ -32,6 +33,9 @@ fn main() {
 
     let storage = Arc::new(StorageService::default_user_data());
     let initial_connections = storage.get_connections();
+    if storage.take_first_run_of(APP_VERSION) {
+        window_control::refresh_shell_icons();
+    }
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)

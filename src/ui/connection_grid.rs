@@ -146,7 +146,17 @@ pub fn user_label(conn: &RdpConnection) -> String {
 
 pub fn render_status(app: &RdpManagerApp, conn: &RdpConnection, p: &Palette) -> AnyElement {
     if conn.is_inactive {
-        return status(p.muted, "Inativa");
+        return div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.))
+            .text_xs()
+            .text_color(p.disabled)
+            .child(icon(glyph::POWER, 12.))
+            .child("Inativa")
+            .into_any_element();
     }
     match app.ping_result(conn) {
         Some(ping) if ping.online => {
@@ -195,20 +205,25 @@ pub fn favorite_button(
     .into_any_element()
 }
 
-/// Conexões inativas não têm este botão.
-pub fn connect_button(
+/// "Conectar" ou, se a conexão estiver inativa, "Reativar".
+pub fn main_action_button(
     app: &RdpManagerApp,
     conn: &RdpConnection,
     idx: usize,
     compact: bool,
     p: &Palette,
     cx: &mut Context<RdpManagerApp>,
-) -> Option<AnyElement> {
-    if conn.is_inactive {
-        return None;
-    }
-    let id = conn.id.clone();
-    let label = if app.connecting_ids.contains(&conn.id) {
+) -> AnyElement {
+    let target = conn.clone();
+    let inactive = conn.is_inactive;
+    let (kind, glyph) = if inactive {
+        (ButtonKind::Standard, glyph::POWER)
+    } else {
+        (ButtonKind::Tonal, glyph::PLAY)
+    };
+    let label = if inactive {
+        "Reativar"
+    } else if app.connecting_ids.contains(&conn.id) {
         "Iniciando..."
     } else if app.sessions.contains_key(&conn.id) {
         "Focar"
@@ -217,34 +232,27 @@ pub fn connect_button(
     };
     let id_and_index = ("conn-connect", idx);
     let element = if compact {
-        icon_button(
-            id_and_index,
-            ButtonKind::Standard,
-            glyph::PLAY,
-            COMPACT_HEIGHT,
-            p,
-        )
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        icon_button(id_and_index, kind, glyph, COMPACT_HEIGHT, p)
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
     } else {
-        button(
-            id_and_index,
-            ButtonKind::Standard,
-            Some(glyph::PLAY),
-            label,
-            COMPACT_HEIGHT,
-            p,
-        )
+        button(id_and_index, kind, Some(glyph), label, COMPACT_HEIGHT, p)
     };
-    Some(
-        element
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.close_card_menu();
-                this.connect_by_id(&id, window, cx);
-            }))
-            .into_any_element(),
-    )
+    element
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            // Reativar reordena a lista: o segundo clique acertaria outra conexão.
+            if event.click_count() > 1 {
+                return;
+            }
+            this.close_card_menu();
+            if inactive {
+                this.toggle_inactive(&target, cx);
+            } else {
+                this.connect_by_id(&target.id, window, cx);
+            }
+        }))
+        .into_any_element()
 }
 
 pub fn render_empty_state(has_filters: bool, cx: &mut Context<RdpManagerApp>) -> AnyElement {
@@ -340,8 +348,11 @@ fn render_card(
         (conn.experience.admin_console, "Admin"),
     ];
     let has_details = features.iter().any(|(on, _)| *on) || !conn.tags.is_empty();
+    let muted = if inactive { p.disabled } else { p.muted };
     let border = if is_menu_open(app, conn) {
         p.muted
+    } else if inactive {
+        p.disabled.opacity(0.5)
     } else {
         p.stroke
     };
@@ -349,6 +360,11 @@ fn render_card(
     card(&p)
         .id(("conn-card", idx))
         .border_color(border)
+        .when(inactive, |el| {
+            el.bg(p.card.opacity(0.))
+                .border_dashed()
+                .text_color(p.disabled)
+        })
         .hover(move |s| s.border_color(p.muted))
         .px(px(14.))
         .pt(px(8.))
@@ -377,13 +393,13 @@ fn render_card(
                         .text_xs()
                         .when(show_status, |el| {
                             el.child(render_status(app, conn, &p))
-                                .child(div().text_color(p.muted).child("·"))
+                                .child(div().text_color(muted).child("·"))
                         })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_color(p.muted)
+                                .text_color(muted)
                                 .truncate()
                                 .child(conn.effective_group().to_string()),
                         )
@@ -401,7 +417,6 @@ fn render_card(
                         .mt(px(6.))
                         .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .when(inactive, |el| el.text_color(p.muted))
                         .truncate()
                         .child(conn.name.clone()),
                 )
@@ -409,7 +424,7 @@ fn render_card(
                     div()
                         .mt(px(2.))
                         .text_xs()
-                        .text_color(p.muted)
+                        .text_color(muted)
                         .child(div().truncate().child(host_label(conn)))
                         .child(div().truncate().child(user_label(conn))),
                 )
@@ -422,12 +437,12 @@ fn render_card(
                             .flex_wrap()
                             .items_center()
                             .gap(px(6.))
-                            .children(
-                                features
-                                    .into_iter()
-                                    .filter(|(on, _)| *on)
-                                    .map(|(_, label)| badge(label, &p)),
-                            )
+                            .children(features.into_iter().filter(|(on, _)| *on).map(
+                                |(_, label)| {
+                                    badge(label, &p)
+                                        .when(inactive, |el| el.bg(p.control.opacity(0.)))
+                                },
+                            ))
                             .children(render_card_tags(app, conn, idx, &p, cx)),
                     )
                 }),
@@ -444,7 +459,7 @@ fn render_card(
                     div()
                         .min_w_0()
                         .text_xs()
-                        .text_color(p.muted)
+                        .text_color(muted)
                         .truncate()
                         .child(
                             conn.last_connected_at.map_or_else(
@@ -453,7 +468,7 @@ fn render_card(
                             ),
                         ),
                 )
-                .children(connect_button(app, conn, idx, false, &p, cx)),
+                .child(main_action_button(app, conn, idx, false, &p, cx)),
         )
         .into_any_element()
 }
@@ -466,6 +481,11 @@ fn render_card_tags(
     cx: &mut Context<RdpManagerApp>,
 ) -> Vec<AnyElement> {
     let p = *p;
+    let color = if conn.is_inactive {
+        p.disabled
+    } else {
+        p.muted
+    };
     conn.tags
         .iter()
         .enumerate()
@@ -476,7 +496,7 @@ fn render_card_tags(
                 .id(("card-tag", idx * 1000 + tag_idx))
                 .max_w_full()
                 .text_xs()
-                .text_color(if selected { p.accent } else { p.muted })
+                .text_color(if selected { p.accent } else { color })
                 .truncate()
                 .cursor_pointer()
                 .hover(move |s| s.text_color(p.text))

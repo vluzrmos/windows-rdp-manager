@@ -13,6 +13,8 @@
 #define MyAppURL "https://github.com/vluzrmos/windows-rdp-manager"
 #define MyAppExeName "Windows RDP Manager.exe"
 #define MyAppUserModelId "br.com.vluzrmos.windowsrdpmanager"
+; O Explorer guarda os ícones pelo caminho do arquivo: ícone novo precisa de nome novo.
+#define MyAppIconName "icon-" + Copy(GetSHA1OfFile(AddBackslash(SourcePath) + "icon.ico"), 1, 8) + ".ico"
 
 [Setup]
 AppId=br.com.vluzrmos.windowsrdpmanager
@@ -43,6 +45,8 @@ OutputBaseFilename={#MyOutputBaseFilename}
 Compression=lzma2/normal
 SolidCompression=no
 WizardStyle=modern
+; Faz o Explorer reler os ícones no fim da instalação
+ChangesAssociations=yes
 CloseApplications=force
 CloseApplicationsFilter=*.exe
 RestartApplications=no
@@ -59,10 +63,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "..\target\release\windows-rdp-manager.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+; Os ícones de versões anteriores ficam até a desinstalação, pois um atalho fixado pode usá-los
+Source: "icon.ico"; DestDir: "{app}"; DestName: "{#MyAppIconName}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"
-Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"
+Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppIconName}"; AppUserModelID: "{#MyAppUserModelId}"
+Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppIconName}"; AppUserModelID: "{#MyAppUserModelId}"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\br.com.vluzrmos.windowsrdpmanager_is1"; ValueType: string; ValueName: "BuildNumber"; ValueData: "{#MyBuildNumber}"; Flags: uninsdeletevalue

@@ -24,6 +24,8 @@ pub struct Palette {
     pub background: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
+    /// Texto do que está desativado, ainda legível.
+    pub disabled: Hsla,
     pub card: Hsla,
     /// Fundo opaco de menus, avisos e diálogos.
     pub flyout: Hsla,
@@ -53,6 +55,7 @@ impl Palette {
                 background: solid(0x202020),
                 text: solid(0xffffff),
                 muted: color_alpha(0xffffff, 0.70),
+                disabled: color_alpha(0xffffff, 0.54),
                 card: solid(0x2d2d2d),
                 flyout: solid(0x272727),
                 stroke: color_alpha(0xffffff, 0.09),
@@ -75,6 +78,7 @@ impl Palette {
                 background: solid(0xf3f3f3),
                 text: color_alpha(0x000000, 0.90),
                 muted: color_alpha(0x000000, 0.61),
+                disabled: color_alpha(0x000000, 0.56),
                 card: solid(0xfbfbfb),
                 flyout: solid(0xf9f9f9),
                 stroke: color_alpha(0x000000, 0.10),

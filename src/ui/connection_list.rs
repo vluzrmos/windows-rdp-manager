@@ -8,12 +8,15 @@ use gpui_kit::{
 use crate::models::RdpConnection;
 use crate::ui::app::RdpManagerApp;
 use crate::ui::connection_grid::{
-    connect_button, favorite_button, format_timestamp_pt_br, host_label, render_status, user_label,
+    favorite_button, format_timestamp_pt_br, host_label, main_action_button, render_status,
+    user_label,
 };
 use crate::ui::connection_menu::{is_menu_open, render_connection_menu};
 use crate::ui::header::content_width;
 use crate::ui::theme;
-use crate::ui::widgets::{ButtonKind, COMPACT_HEIGHT, badge, card, glyph, icon_button};
+use crate::ui::widgets::{
+    ButtonKind, CARD_RADIUS, COMPACT_HEIGHT, badge, card, glyph, icon_button,
+};
 
 const COL_STAR: f32 = 40.;
 const COL_HOST: f32 = 160.;
@@ -79,6 +82,7 @@ pub fn render_connection_list(
             let connect_id = conn.id.clone();
             let edit = conn.clone();
             let inactive = conn.is_inactive;
+            let muted = if inactive { p.disabled } else { p.muted };
             let menu_open = is_menu_open(app, conn);
 
             div()
@@ -93,6 +97,10 @@ pub fn render_connection_list(
                 .flex_row()
                 .items_center()
                 .text_sm()
+                .when(inactive, |el| el.bg(p.background).text_color(p.disabled))
+                .when(idx + 1 == filtered.len(), |el| {
+                    el.rounded_b(px(CARD_RADIUS - 1.))
+                })
                 .when(menu_open, |el| el.bg(p.control_hover))
                 .hover(move |s| s.bg(p.control_hover))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -119,7 +127,6 @@ pub fn render_connection_list(
                             div()
                                 .min_w_0()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .when(inactive, |el| el.text_color(p.muted))
                                 .truncate()
                                 .child(conn.name.clone()),
                         )
@@ -135,12 +142,11 @@ pub fn render_connection_list(
                         .w(px(COL_HOST))
                         .flex_shrink_0()
                         .pr(px(12.))
-                        .when(inactive, |el| el.text_color(p.muted))
                         .child(div().truncate().child(host_label(conn)))
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(p.muted)
+                                .text_color(muted)
                                 .truncate()
                                 .child(user_label(conn)),
                         ),
@@ -159,7 +165,7 @@ pub fn render_connection_list(
                             .w(px(COL_GROUP))
                             .flex_shrink_0()
                             .pr(px(12.))
-                            .text_color(p.muted)
+                            .text_color(muted)
                             .truncate()
                             .child(conn.effective_group().to_string()),
                     )
@@ -170,7 +176,7 @@ pub fn render_connection_list(
                             .w(px(COL_LAST_ACCESS))
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(p.muted)
+                            .text_color(muted)
                             .child(
                                 conn.last_connected_at
                                     .map_or_else(|| "Nunca".to_string(), format_timestamp_pt_br),
@@ -186,7 +192,7 @@ pub fn render_connection_list(
                         .items_center()
                         .justify_end()
                         .gap(px(4.))
-                        .children(connect_button(app, conn, idx, compact, &p, cx))
+                        .child(main_action_button(app, conn, idx, compact, &p, cx))
                         .when(!compact, |el| {
                             el.child(
                                 icon_button(

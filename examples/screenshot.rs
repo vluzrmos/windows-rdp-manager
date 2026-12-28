@@ -111,6 +111,14 @@ fn open_screen(
         app.connection_modal.as_mut().unwrap().active_tab = tab;
     };
     match screen {
+        "inactive" | "inactive-list" => {
+            for conn in &mut app.connections {
+                conn.is_inactive = matches!(conn.host.as_str(), "192.168.30.50" | "172.16.2.100");
+            }
+            if screen == "inactive-list" {
+                app.view_mode = ViewMode::List;
+            }
+        }
         "list" => app.view_mode = ViewMode::List,
         "grid" => app.view_mode = ViewMode::Grid,
         "menu" => app.open_card_menu_id = Some(conn.id.clone()),

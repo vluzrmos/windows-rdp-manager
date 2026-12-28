@@ -23,12 +23,12 @@ $themes = [ordered]@{
     dark  = @{
         bg = '#202020'; text = '#ffffff'; muted = '#ffffff@0.7'; card = '#2d2d2d'; stroke = '#ffffff@0.09'
         control = '#ffffff@0.07'; hover = '#ffffff@0.11'; key = '#3b3b3b'; keyEdge = '#555555'
-        accent = '#4cc2ff'; onAccent = '#000000'; success = '#6ccb5f'; danger = '#ff99a4'; star = '#fce100'
+        accent = '#4cc2ff'; onAccent = '#000000'; tonal = 0.16; success = '#6ccb5f'; danger = '#ff99a4'; star = '#fce100'
     }
     light = @{
         bg = '#f3f3f3'; text = '#000000@0.9'; muted = '#000000@0.61'; card = '#fbfbfb'; stroke = '#000000@0.1'
         control = '#ffffff@0.8'; hover = '#000000@0.04'; key = '#ffffff'; keyEdge = '#c8c8c8'
-        accent = '#005fb8'; onAccent = '#ffffff'; success = '#0f7b0f'; danger = '#c42b1c'; star = '#c28100'
+        accent = '#005fb8'; onAccent = '#ffffff'; tonal = 0.1; success = '#0f7b0f'; danger = '#c42b1c'; star = '#c28100'
     }
 }
 
@@ -210,9 +210,9 @@ function Write-Dashboard($c) {
         if ($card.tag) { Label $card.tag $bx ($y + 130.5) 12 $c.muted }
 
         Label $card.last $in ($y + 165) 12 $c.muted
-        Rect ($x + 145) ($y + 151) 104 28 4 $c.control $c.stroke
-        Icon 'PLAY' ($x + 165) ($y + 165) 14 $c.text
-        Label 'Conectar' ($x + 180) ($y + 165) 14 $c.text
+        Rect ($x + 145) ($y + 151) 104 28 4 "$($c.accent)@$($c.tonal)" "$($c.accent)@0.38"
+        Icon 'PLAY' ($x + 165) ($y + 165) 14 $c.accent
+        Label 'Conectar' ($x + 180) ($y + 165) 14 $c.accent
     }
 }
 

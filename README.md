@@ -46,7 +46,7 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 - 🔊 **Som e Microfone por Conexão**: botões na barra da sessão (aba, janela separada e tela cheia) para ativar/desativar o som, ajustar o volume e ativar/desativar o microfone sem reconectar. Em Configurações, escolha o dispositivo de saída e o microfone, ou deixe em "Dispositivo padrão" para acompanhar o que o Windows estiver usando.
 - 🎯 **Verificador de Porta TCP (Ping 3389)**: teste em lote concorrente, manual (`F5`) ou periódico configurável.
 - 🖥️ **Configurações de Tela e Auto-conexão**: Tela Cheia, janela/aba, resoluções personalizadas, Smart Sizing, redimensionamento dinâmico, profundidade de cor e auto-conexão ao iniciar o app.
-- 📁 **Organização por Grupos, Favoritos e Tags**: categorização, busca instantânea (`Ctrl + K`), visão em grade ou em lista.
+- 📁 **Organização por Grupos, Favoritos e Tags**: categorização, busca instantânea (`Ctrl + K`), visão em grade ou em lista. Conexões fora de uso podem ficar inativas e ser reativadas com um clique.
 - 🔔 **Bandeja do Sistema e Jump List**: minimização/fechamento para a bandeja, menu dinâmico de recentes e conexões, inicialização com o Windows (`--hidden`), instância única via Mutex/Named Pipe e Jump List nativa da barra de tarefas.
 - 🌐 **RD Gateway e Domínio**: suporte a conexão via Remote Desktop Gateway e autenticação com domínio.
 
