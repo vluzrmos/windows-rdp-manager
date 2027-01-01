@@ -25,6 +25,7 @@ use windows::core::BOOL;
 
 use crate::models::{RdpConnection, ScreenMode};
 use crate::services::audio::SessionAudioControl;
+use crate::services::device_redirection;
 
 static TOKIO_RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
@@ -271,7 +272,8 @@ pub fn build_ironrdp_config(
         .with_audio_output_device(Some(audio.device_token()))
         .with_audio_input_device(Some(audio.device_token()))
         // Sem o canal RDPDR o Windows remoto não cria o dispositivo "Áudio Remoto" ("Nenhum
-        // dispositivo de som"), mesmo sem unidades ou impressoras redirecionadas.
+        // dispositivo de som"), mesmo sem unidades ou impressoras redirecionadas. O que é
+        // compartilhado vem só de `device_redirection::backend_factory`; sem ela, nada é anunciado.
         .with_rdpdr(true);
 
     if let Some(domain) = conn.domain.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
@@ -391,6 +393,7 @@ pub fn spawn_session(
 ) -> Result<(IronRdpHandle, async_channel::Receiver<SessionEvent>)> {
     super::ensure_tls_crypto_provider();
     let config = build_ironrdp_config(conn, password, desktop_size, audio)?;
+    let device_factory = device_redirection::backend_factory(&conn.resources)?;
     let (rdp_out_tx, mut rdp_out_rx) = output_channel(16);
     let (ui_tx, ui_rx) = async_channel::unbounded::<SessionEvent>();
 
@@ -424,6 +427,9 @@ pub fn spawn_session(
                 } else {
                     None
                 };
+                if let Some(factory) = device_factory {
+                    client = client.with_rdpdr_backend_factory(Box::new(factory));
+                }
                 let _ = input_tx_ready.send(input_sender);
                 tokio::select! {
                     _ = client.run() => {}

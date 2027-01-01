@@ -5,14 +5,16 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Toggled,
+    Window, div, px,
 };
 
 use crate::models::{
     AutoConnectMode, DEFAULT_RDP_PORT, PingResult, RdpConnection, RdpDisplayConfig, RdpExperience,
     RdpGateway, RdpLocalResources, ScalingMode, ScreenMode,
 };
+use crate::services::device_redirection::{local_drives, selected_drives, toggle_drive};
 use crate::ui::app::RdpManagerApp;
 use crate::ui::modals::{
     NoticeKind, action_button, field, modal_backdrop, modal_footer, modal_header, modal_tab,
@@ -20,7 +22,9 @@ use crate::ui::modals::{
     toggle_row,
 };
 use crate::ui::theme::{self, Palette};
-use crate::ui::widgets::{ButtonKind, CONTROL_HEIGHT, card, glyph, icon, icon_button, status};
+use crate::ui::widgets::{
+    ButtonKind, CONTROL_HEIGHT, button, card, glyph, icon, icon_button, status,
+};
 
 const RESOLUTIONS: [(&str, &str); 6] = [
     ("1280x720", "1280 × 720 (HD)"),
@@ -968,7 +972,7 @@ fn render_resources_tab(
     p: &Palette,
     cx: &mut Context<RdpManagerApp>,
 ) -> AnyElement {
-    let shared = vec![
+    let mut shared = vec![
         toggle_row(
             "res-clipboard",
             glyph::CLIPBOARD,
@@ -983,7 +987,7 @@ fn render_resources_tab(
             "res-drives",
             glyph::DRIVE,
             "Unidades de disco",
-            "Mostra seus discos no Explorador de Arquivos remoto",
+            "O computador remoto pode ler e alterar os arquivos",
             state.redirect_drives,
             false,
             update(cx, |m, checked: &bool| m.redirect_drives = *checked),
@@ -993,13 +997,17 @@ fn render_resources_tab(
             "res-printers",
             glyph::PRINTER,
             "Impressoras",
-            "Imprime do remoto nas impressoras deste computador",
+            "Imprime neste computador; o remoto precisa ter o mesmo driver",
             state.redirect_printers,
             false,
             update(cx, |m, checked: &bool| m.redirect_printers = *checked),
             p,
         ),
     ];
+    if state.redirect_drives {
+        // Logo abaixo de "Unidades de disco".
+        shared.insert(2, render_drive_choice(state, p, cx));
+    }
     let audio = vec![
         setting_row(
             glyph::VOLUME_HIGH,
@@ -1034,6 +1042,72 @@ fn render_resources_tab(
         .gap(px(18.))
         .child(section("Compartilhar com o remoto", rows_card(shared, p)))
         .child(section("Áudio", rows_card(audio, p)))
+        .into_any_element()
+}
+
+/// Escolha das unidades: todas ou só as marcadas.
+fn render_drive_choice(
+    state: &ConnectionModalState,
+    p: &Palette,
+    cx: &mut Context<RdpManagerApp>,
+) -> AnyElement {
+    let selected = selected_drives(state.drives_to_redirect.as_deref());
+    let chip = |id: ElementId, label: String, checked: bool| {
+        let kind = if checked {
+            ButtonKind::Tonal
+        } else {
+            ButtonKind::Standard
+        };
+        button(
+            id,
+            kind,
+            checked.then_some(glyph::CHECK),
+            label.clone(),
+            28.,
+            p,
+        )
+        .debug_selector(|| format!("drive-{label}"))
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+    };
+    // Uma unidade escolhida continua na lista mesmo desconectada, para poder ser retirada.
+    let mut letters = local_drives();
+    letters.extend(selected.iter().flatten());
+
+    div()
+        .w_full()
+        // Alinha com o texto das linhas acima, depois do ícone.
+        .pl(px(50.))
+        .pr(px(16.))
+        .py(px(10.))
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(
+            chip("res-drive-all".into(), "Todas".into(), selected.is_none())
+                .on_click(update(cx, |m, _| m.drives_to_redirect = None)),
+        )
+        .children(letters.into_iter().map(|letter| {
+            let checked = selected.as_ref().is_some_and(|s| s.contains(&letter));
+            chip(
+                ("res-drive", letter as u32).into(),
+                format!("{letter}:"),
+                checked,
+            )
+            .on_click(update(cx, move |m, _| {
+                let drives = toggle_drive(m.drives_to_redirect.as_deref(), letter);
+                // Sem nenhuma unidade, a opção deixa de ter efeito: desativa em vez de
+                // voltar a compartilhar todas.
+                m.redirect_drives = !drives.is_empty();
+                m.drives_to_redirect = m.redirect_drives.then_some(drives);
+            }))
+        }))
         .into_any_element()
 }
 

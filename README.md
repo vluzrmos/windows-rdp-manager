@@ -44,7 +44,8 @@ Veja na [política de privacidade](PRIVACY.md) quais dados o app guarda e o que 
 - ⌨️ **Entrada, Cursor e Área de Transferência Nativos**:
   - Repasse de atalhos do sistema (`Win`, `Alt+Tab`, `Ctrl`, `Alt`) para a sessão remota via hook `WH_KEYBOARD_LL` quando em foco.
   - Cursor remoto nativo (`HCURSOR`) atualizado dinamicamente pelo servidor.
-  - Clipboard bidirecional (texto, imagens e arquivos entre host e sessão remota), redirecionamento de áudio e suporte a `RDPDR` (unidades/impressoras).
+  - Clipboard bidirecional (texto, imagens e arquivos entre host e sessão remota) e redirecionamento de áudio.
+  - **Unidades e impressoras** (desativadas por padrão, em cada conexão): compartilhe todas as unidades ou só as escolhidas, com leitura e gravação pelo computador remoto, e imprima nas impressoras deste computador. O Windows remoto só cria a impressora se tiver um driver com o mesmo nome, porque o Easy Print não é suportado, e impressoras virtuais que perguntam onde salvar, como a Microsoft Print to PDF, não geram o arquivo. Unidades e impressoras conectadas durante a sessão entram ao reconectar.
 - 🔊 **Som e Microfone por Conexão**: botões na barra da sessão (aba, janela separada e tela cheia) para ativar/desativar o som, ajustar o volume e ativar/desativar o microfone sem reconectar. Em Configurações, escolha o dispositivo de saída e o microfone, ou deixe em "Dispositivo padrão" para acompanhar o que o Windows estiver usando.
 - 🎯 **Verificador de Porta TCP (Ping 3389)**: teste em lote concorrente, manual (`F5`) ou periódico configurável.
 - 🖥️ **Configurações de Tela e Auto-conexão**: Tela Cheia, janela/aba, resoluções personalizadas, Smart Sizing, redimensionamento dinâmico, profundidade de cor e auto-conexão ao iniciar o app.
@@ -59,7 +60,7 @@ Veja na [política de privacidade](PRIVACY.md) quais dados o app guarda e o que 
 Aplicação 100% nativa em **Rust** (binário único):
 
 - **Interface (GPUI)**: `src/ui/` usa `gpui-kit` (GPUI com renderização DirectX/DirectWrite) para o dashboard, barra de abas, sessões embutidas e janelas desassociadas.
-- **Cliente RDP (IronRDP)**: `src/services/ironrdp_session.rs` integra `ironrdp-client` (`rustls`, `cliprdr-native`, áudio, `rdpdr`, `gateway`) sobre runtime assíncrono `tokio`, com thread STA/OLE dedicada para clipboard nativo do Windows. O backend de áudio é uma cópia adaptada em `vendor/ironrdp-rdpsnd-native` (veja o README da pasta).
+- **Cliente RDP (IronRDP)**: `src/services/ironrdp_session.rs` integra `ironrdp-client` (`rustls`, `cliprdr-native`, áudio, `rdpdr`, `gateway`) e `ironrdp-rdpdr-native` (unidades e impressoras) sobre runtime assíncrono `tokio`, com thread STA/OLE dedicada para clipboard nativo do Windows. O backend de áudio é uma cópia adaptada em `vendor/ironrdp-rdpsnd-native` (veja o README da pasta).
 - **Integração Win32/COM**: `src/platform/` e `src/services/crypto.rs` usam a crate `windows` (DPAPI, `WH_KEYBOARD_LL`, `HCURSOR`, Jump List, Named Pipe/Mutex), `tray-icon` e `rfd`.
 
 ### Requisitos de Build

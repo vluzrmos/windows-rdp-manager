@@ -15,6 +15,7 @@ ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP", branch = "master
 ironrdp-cfg = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
 ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
 ironrdp-cliprdr-native = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
+ironrdp-rdpdr-native = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
 ironrdp-rdpsnd-native = { git = "https://github.com/Devolutions/IronRDP", branch = "master", features = ["capture"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 smallvec = "1"
