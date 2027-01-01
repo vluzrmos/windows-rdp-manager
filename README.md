@@ -29,6 +29,8 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
 3. **Backup e Exportação com Senha Mestra (AES-256-GCM + Argon2id)**:
    - Exportação e importação `.rdpbackup` com chave derivada por Argon2id e cifra autenticada AES-256-GCM. Backups antigos (PBKDF2-HMAC-SHA256) continuam sendo importados.
 
+Veja na [política de privacidade](PRIVACY.md) quais dados o app guarda e o que ele envia pela rede.
+
 ---
 
 ## 🚀 Funcionalidades
