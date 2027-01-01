@@ -1,5 +1,7 @@
 //! Aparência escolhida nas Configurações do Windows: tema, cor de destaque e suporte a Mica.
 
+use std::sync::Mutex;
+
 use windows::UI::Color;
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
@@ -11,7 +13,11 @@ const MICA_MIN_BUILD: u32 = 22621;
 const DEFAULT_ACCENT_DARK: u32 = 0x4cc2ff;
 const DEFAULT_ACCENT_LIGHT: u32 = 0x0067c0;
 
+/// Em leituras simultâneas, o Windows às vezes devolve preto sem indicar erro.
+static COLOR_READ: Mutex<()> = Mutex::new(());
+
 fn system_color(kind: UIColorType) -> Option<Color> {
+    let _guard = COLOR_READ.lock().unwrap_or_else(|e| e.into_inner());
     UISettings::new().and_then(|s| s.GetColorValue(kind)).ok()
 }
 
