@@ -11,6 +11,7 @@ use ironrdp_cliprdr_native::WinClipboard;
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::input::mouse::{MousePdu, PointerFlags};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp_tls::{CertificateValidation, CertificateValidationCallback};
 use smallvec::SmallVec;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
@@ -25,6 +26,7 @@ use windows::core::BOOL;
 
 use crate::models::{RdpConnection, ScreenMode};
 use crate::services::audio::SessionAudioControl;
+use crate::services::certificate_trust::{CertificateTrust, UntrustedCertificate};
 use crate::services::device_redirection;
 
 static TOKIO_RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -43,6 +45,8 @@ fn runtime() -> &'static Runtime {
 pub enum SessionStatus {
     Connecting,
     Connected,
+    /// À espera da decisão do usuário; a senha não foi enviada a este servidor.
+    UntrustedCertificate(Box<UntrustedCertificate>),
     Disconnected(String),
 }
 
@@ -68,6 +72,8 @@ pub enum SessionEvent {
         height: u32,
     },
     Pointer(RemotePointerUpdate),
+    /// A conexão foi recusada por causa do certificado. Em seguida vem `Disconnected`.
+    UntrustedCertificate(Box<UntrustedCertificate>),
     Disconnected(String),
 }
 
@@ -215,6 +221,7 @@ pub fn build_ironrdp_config(
     password: &str,
     desktop_size: (u16, u16),
     audio: &SessionAudioControl,
+    on_invalid_certificate: CertificateValidationCallback,
 ) -> Result<Config> {
     let host = conn.host.trim();
     if host.is_empty() {
@@ -261,6 +268,9 @@ pub fn build_ironrdp_config(
         .with_autologon(true)
         .with_tls(true)
         .with_credssp(true)
+        // O padrão do IronRDP aceita qualquer certificado. O callback também vale para o gateway.
+        .with_certificate_validation(CertificateValidation::Strict)
+        .with_certificate_validation_callback(on_invalid_certificate)
         .with_compression(false)
         .with_server_pointer(true)
         .with_pointer_software_rendering(false)
@@ -385,19 +395,49 @@ fn spawn_win_clipboard_thread(
         .context("Thread do clipboard RDP encerrou antes de inicializar")?
 }
 
+/// Decide sobre um certificado que a validação do Windows recusou.
+///
+/// O callback roda dentro do handshake e não pode esperar o usuário. Por isso recusa o certificado
+/// desconhecido na hora e encerra a tentativa; se o usuário confiar nele, a sessão reconecta.
+fn invalid_certificate_callback(
+    conn: &RdpConnection,
+    trust: &CertificateTrust,
+    ui_tx: async_channel::Sender<SessionEvent>,
+    abort_notify: Arc<Notify>,
+) -> CertificateValidationCallback {
+    let conn = conn.clone();
+    let trust = trust.clone();
+    Arc::new(move |certificate, endpoint, error| {
+        let Some(untrusted) = trust.check(&conn, certificate, endpoint, error) else {
+            return true;
+        };
+        let _ = ui_tx.try_send(SessionEvent::UntrustedCertificate(Box::new(untrusted)));
+        // Sem isto, o IronRDP ainda tentaria outro caminho, como o gateway após a conexão direta.
+        abort_notify.notify_one();
+        false
+    })
+}
+
 pub fn spawn_session(
     conn: &RdpConnection,
     password: &str,
     desktop_size: (u16, u16),
     audio: &SessionAudioControl,
+    trust: &CertificateTrust,
 ) -> Result<(IronRdpHandle, async_channel::Receiver<SessionEvent>)> {
     super::ensure_tls_crypto_provider();
-    let config = build_ironrdp_config(conn, password, desktop_size, audio)?;
     let device_factory = device_redirection::backend_factory(&conn.resources)?;
     let (rdp_out_tx, mut rdp_out_rx) = output_channel(16);
     let (ui_tx, ui_rx) = async_channel::unbounded::<SessionEvent>();
 
     let abort_notify = Arc::new(Notify::new());
+    let config = build_ironrdp_config(
+        conn,
+        password,
+        desktop_size,
+        audio,
+        invalid_certificate_callback(conn, trust, ui_tx.clone(), Arc::clone(&abort_notify)),
+    )?;
     let abort_for_thread = Arc::clone(&abort_notify);
     let (input_tx_ready, input_rx_ready) = std::sync::mpsc::sync_channel::<RdpInputSender>(1);
     let clipboard_enabled = conn.resources.redirect_clipboard;

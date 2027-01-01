@@ -68,6 +68,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 gpui-kit = { version = "0.11.0", default-features = false, features = ["component", "assets", "test-support"] }
 ironrdp-rdpeai = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
 ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", branch = "master" }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 tempfile = "3"
 
 [build-dependencies]

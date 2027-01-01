@@ -12,7 +12,7 @@
 #>
 param(
     [ValidateSet('grid', 'list', 'inactive', 'inactive-list', 'menu', 'edit', 'edit-display', 'edit-resources', 'edit-advanced', 'settings',
-        'backup', 'about', 'password', 'delete', 'update', 'session', 'session-ended', 'session-fullscreen')]
+        'backup', 'about', 'password', 'delete', 'update', 'session', 'session-ended', 'session-fullscreen', 'certificate', 'certificate-changed')]
     [string]$Screen = 'grid',
     [ValidateSet('dark', 'light')][string]$Theme = 'dark',
     [int]$Width = 1120,

@@ -28,6 +28,8 @@ Aplicação desktop nativa em **Rust + GPUI** para gerenciar conexões e perfis 
    - As senhas descriptografadas são mantidas exclusivamente em memória (limpas com `zeroize` ao encerrar a sessão) e entregues diretamente ao cliente **IronRDP** (TLS / CredSSP NLA), sem gravar no Windows Credential Manager, sem exposição em linha de comando e sem gerar arquivos `.rdp` temporários.
 3. **Backup e Exportação com Senha Mestra (AES-256-GCM + Argon2id)**:
    - Exportação e importação `.rdpbackup` com chave derivada por Argon2id e cifra autenticada AES-256-GCM. Backups antigos (PBKDF2-HMAC-SHA256) continuam sendo importados.
+4. **Certificado do Servidor**:
+   - O certificado do servidor RDP e do RD Gateway é validado pelo Windows. Se for autoassinado ou inválido, o app mostra a impressão digital e pergunta antes de enviar a senha. A escolha pode ser lembrada por servidor, com novo aviso se o certificado mudar.
 
 Veja na [política de privacidade](PRIVACY.md) quais dados o app guarda e o que ele envia pela rede.
 
@@ -127,7 +129,7 @@ wslc list
 
 No app, crie uma conexão com host `127.0.0.1`, porta `13389`, usuário `tester` e a senha definida acima.
 
-Observação: o xrdp utiliza TLS com certificado autoassinado (sem NLA).
+Observação: o xrdp utiliza TLS com certificado autoassinado (sem NLA). Na primeira conexão, o app pergunta se você confia nele.
 
 ---
 

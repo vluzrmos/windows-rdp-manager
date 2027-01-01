@@ -22,6 +22,7 @@ use crate::models::connection::{RdpConnection, ScalingMode};
 use crate::platform::{AppEvent, keyboard_hook, remote_cursor, window_control};
 use crate::services::audio::SessionAudioControl;
 use crate::services::capture::{self, CaptureRegion, SessionRecorder};
+use crate::services::certificate_trust::{CertificateTrust, UntrustedCertificate, trusted_since};
 use crate::services::ironrdp_session::{
     IronRdpHandle, RemotePointerUpdate, SessionEvent, SessionStatus, clamp_even_dimension,
     keystroke_to_rdp_input, resolve_initial_desktop_size, spawn_session,
@@ -29,13 +30,15 @@ use crate::services::ironrdp_session::{
 use crate::services::storage::StorageService;
 use crate::ui::theme::{self, Palette};
 use crate::ui::widgets::{
-    ButtonKind, COMPACT_HEIGHT, CONTROL_HEIGHT, CONTROL_RADIUS, button, glyph, icon, title,
+    ButtonKind, COMPACT_HEIGHT, CONTROL_HEIGHT, CONTROL_RADIUS, button, card, glyph, icon, title,
 };
 
 const MAX_STALE_FRAMES: usize = 8;
 const ESTIMATED_PILL_WIDTH: f32 = 670.0;
 const PILL_EDGE_MARGIN: f32 = 8.0;
 const MIN_SELECTION_PX: f32 = 16.0;
+const OVERLAY_WIDTH: f32 = 420.0;
+const CERTIFICATE_CARD_WIDTH: f32 = 540.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMenuKind {
@@ -87,6 +90,7 @@ pub struct RdpSession {
     pub focus_handle: FocusHandle,
     pub app_tx: async_channel::Sender<AppEvent>,
     storage: Arc<StorageService>,
+    certificate_trust: CertificateTrust,
 
     recorder: Option<SessionRecorder>,
     capture_notice: Option<(String, bool)>,
@@ -160,6 +164,7 @@ impl RdpSession {
             _volume_subscription: volume_subscription,
             focus_handle: cx.focus_handle(),
             app_tx,
+            certificate_trust: CertificateTrust::new(storage.clone()),
             storage,
             recorder: None,
             capture_notice: None,
@@ -211,7 +216,13 @@ impl RdpSession {
         remote_cursor::clear_for_session(&self.conn.id);
 
         self.sound_redirected = self.conn.resources.audio_mode == 0;
-        match spawn_session(&self.conn, &self.password, desktop_size, &self.audio) {
+        match spawn_session(
+            &self.conn,
+            &self.password,
+            desktop_size,
+            &self.audio,
+            &self.certificate_trust,
+        ) {
             Ok((handle, rx)) => {
                 self.handle = Some(handle);
                 cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -241,6 +252,27 @@ impl RdpSession {
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
         let viewport = self.current_viewport_or_default();
         self.start_connect(viewport, cx);
+    }
+
+    /// Aceita o certificado que interrompeu a conexão e conecta de novo. Com `remember`, os
+    /// próximos acessos ao servidor não perguntam enquanto o certificado for o mesmo.
+    pub fn accept_certificate(&mut self, remember: bool, cx: &mut Context<Self>) {
+        let SessionStatus::UntrustedCertificate(certificate) = &self.status else {
+            return;
+        };
+        let certificate = certificate.clone();
+        let saved = remember.then(|| self.certificate_trust.trust(&certificate));
+        if !matches!(saved, Some(Ok(()))) {
+            self.certificate_trust.accept_once(&certificate);
+        }
+        if let Some(Err(err)) = saved {
+            self.show_capture_notice(
+                format!("O certificado vale só para esta sessão. Não foi possível guardá-lo: {err:#}"),
+                true,
+                cx,
+            );
+        }
+        self.reconnect(cx);
     }
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
@@ -682,6 +714,16 @@ impl RdpSession {
             SessionEvent::Pointer(ptr_update) => {
                 self.last_pointer = ptr_update;
                 self.sync_remote_cursor_to_hwnd(true);
+            }
+            SessionEvent::UntrustedCertificate(certificate) => {
+                self.stop_recording_if_active(cx);
+                // O `Disconnected` que vem em seguida não deve substituir a pergunta.
+                self.connection_gen = self.connection_gen.wrapping_add(1);
+                self.handle = None;
+                self.last_pointer = RemotePointerUpdate::Default;
+                remote_cursor::clear_for_session(&self.conn.id);
+                self.status = SessionStatus::UntrustedCertificate(certificate);
+                cx.notify();
             }
             SessionEvent::Disconnected(reason) => {
                 self.stop_recording_if_active(cx);
@@ -1817,7 +1859,8 @@ impl RdpSession {
                             p.accent,
                             format!("Conectando a {conn_name}"),
                             conn_host,
-                            None,
+                            OVERLAY_WIDTH,
+                            Vec::new(),
                             &p,
                         ))
                     })
@@ -1877,9 +1920,19 @@ impl RdpSession {
                                 if is_error { p.danger } else { p.warning },
                                 "Sessão encerrada".to_string(),
                                 format!("{conn_name}: {reason}"),
-                                Some(actions),
+                                OVERLAY_WIDTH,
+                                vec![actions],
                                 &p,
                             ))
+                        },
+                    )
+                    .when_some(
+                        match &status {
+                            SessionStatus::UntrustedCertificate(certificate) => Some(certificate),
+                            _ => None,
+                        },
+                        |el, certificate| {
+                            el.child(self.render_certificate_warning(certificate, &p, cx))
                         },
                     )
                     .when_some(
@@ -1929,6 +1982,136 @@ impl RdpSession {
                     }),
             )
             .into_any_element()
+    }
+
+    fn render_certificate_warning(
+        &self,
+        certificate: &UntrustedCertificate,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let changed = certificate.previous.is_some();
+        let (card_glyph, color, heading, message) = if changed {
+            (
+                glyph::WARNING,
+                p.danger,
+                "O certificado do servidor mudou",
+                "Pode ser uma renovação ou alguém interceptando a conexão. Confirme com o \
+                 administrador antes de continuar. Nenhuma senha foi enviada ao servidor.",
+            )
+        } else {
+            (
+                glyph::SHIELD,
+                p.warning,
+                "Você confia neste servidor?",
+                "Não foi possível confirmar a identidade dele. Nenhuma senha foi enviada a ele.",
+            )
+        };
+
+        let text = |value: &str| div().child(value.to_string()).into_any_element();
+        let mut rows = vec![
+            (
+                if certificate.is_gateway { "RD Gateway" } else { "Servidor RDP" }.to_string(),
+                text(&certificate.endpoint),
+            ),
+            ("Motivo".to_string(), text(certificate.reason)),
+        ];
+        if let Some(subject) = &certificate.subject {
+            rows.push(("Emitido para".to_string(), text(subject)));
+        }
+        if let Some(valid_until) = &certificate.valid_until {
+            rows.push(("Válido até".to_string(), text(valid_until)));
+        }
+        if let Some(previous) = &certificate.previous {
+            let label = trusted_since(previous).map_or_else(
+                || "Confiável antes".to_string(),
+                |date| format!("Confiável desde {date}"),
+            );
+            rows.push((label, render_fingerprint(&previous.fingerprint, p.muted)));
+            rows.push((
+                "Recebido agora".to_string(),
+                render_fingerprint(&certificate.fingerprint, p.danger),
+            ));
+        } else {
+            rows.push((
+                "Impressão digital SHA-256".to_string(),
+                render_fingerprint(&certificate.fingerprint, p.text),
+            ));
+        }
+        let details = card(p)
+            .px(px(16.))
+            .py(px(4.))
+            .text_sm()
+            .children(rows.into_iter().enumerate().map(|(idx, (label, value))| {
+                div()
+                    .py(px(8.))
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.))
+                    .when(idx > 0, |el| el.border_t_1().border_color(p.stroke))
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .text_color(p.muted)
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().child(value))
+            }))
+            .into_any_element();
+
+        let action = |name: &str, kind, label: &'static str| {
+            button(
+                SharedString::from(format!("certificate-{name}-{}", self.conn.id)),
+                kind,
+                None,
+                label,
+                CONTROL_HEIGHT,
+                p,
+            )
+            .debug_selector({
+                let selector = format!("certificate-{name}");
+                move || selector
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let accept = |remember| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                // O teclado volta para a sessão quando este cartão some.
+                window.focus(&this.focus_handle, cx);
+                this.accept_certificate(remember, cx);
+            })
+        };
+        let (trust_kind, trust_label) = if changed {
+            (ButtonKind::Danger, "Confiar no novo certificado")
+        } else {
+            (ButtonKind::Accent, "Confiar e conectar")
+        };
+        let (close_id, tx_close) = (self.conn.id.clone(), self.app_tx.clone());
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(action("trust", trust_kind, trust_label).on_click(accept(true)))
+            .child(action("once", ButtonKind::Standard, "Só desta vez").on_click(accept(false)))
+            .child(div().flex_1())
+            .child(
+                action("cancel", ButtonKind::Subtle, "Cancelar").on_click(move |_, _, _| {
+                    let _ = tx_close.try_send(AppEvent::CloseSession(close_id.clone()));
+                }),
+            )
+            .into_any_element();
+
+        render_overlay_card(
+            card_glyph,
+            color,
+            heading.to_string(),
+            message.to_string(),
+            CERTIFICATE_CARD_WIDTH,
+            vec![details, actions],
+            p,
+        )
     }
 
     /// Moldura vermelha sutil (4 faixas de 2px que não bloqueiam cliques) indicando
@@ -2170,6 +2353,9 @@ pub(crate) fn status_badge_info(
             format!("Conectado • {}×{}", frame_size.0, frame_size.1),
         ),
         SessionStatus::Connected => (p.success, "Conectado".to_string()),
+        SessionStatus::UntrustedCertificate(_) => {
+            (p.warning, "Certificado não confiável".to_string())
+        }
         SessionStatus::Disconnected(_) => (p.danger, "Desconectado".to_string()),
     }
 }
@@ -2338,13 +2524,30 @@ fn tool_menu_item(
         .into_any_element()
 }
 
+/// Em duas linhas de 16 bytes, para dar para comparar.
+fn render_fingerprint(fingerprint: &str, color: Hsla) -> AnyElement {
+    const BYTES_PER_LINE: usize = 16;
+    let bytes: Vec<&str> = fingerprint.split(':').collect();
+    div()
+        .font_family("Consolas")
+        .text_xs()
+        .text_color(color)
+        .children(
+            bytes
+                .chunks(BYTES_PER_LINE)
+                .map(|line| div().child(line.join(":"))),
+        )
+        .into_any_element()
+}
+
 /// Cartão sobre a área da sessão, enquanto conecta ou depois que ela termina.
 fn render_overlay_card(
     card_glyph: &'static str,
     color: Hsla,
     heading: String,
     message: String,
-    actions: Option<AnyElement>,
+    width: f32,
+    content: Vec<AnyElement>,
     p: &Palette,
 ) -> AnyElement {
     div()
@@ -2357,8 +2560,11 @@ fn render_overlay_card(
         .p(px(24.))
         .child(
             div()
-                .w(px(420.))
+                .id("session-overlay-card")
+                .w(px(width))
                 .max_w_full()
+                .max_h_full()
+                .overflow_y_scroll()
                 .p(px(24.))
                 .rounded(px(8.))
                 .bg(p.dialog())
@@ -2384,7 +2590,7 @@ fn render_overlay_card(
                                 .child(div().text_sm().text_color(p.muted).child(message)),
                         ),
                 )
-                .children(actions),
+                .children(content),
         )
         .into_any_element()
 }
@@ -2449,6 +2655,55 @@ mod tests {
             s.status = SessionStatus::Connected;
             s
         })
+    }
+
+    fn untrusted_certificate() -> Box<UntrustedCertificate> {
+        Box::new(UntrustedCertificate {
+            endpoint: "127.0.0.1:1".into(),
+            is_gateway: false,
+            fingerprint: "AA:BB".into(),
+            reason: "Motivo",
+            subject: None,
+            valid_until: None,
+            previous: None,
+        })
+    }
+
+    #[gpui_kit::test]
+    fn certificate_warning_survives_the_disconnect_that_follows_it(cx: &mut TestAppContext) {
+        let session = cx.update(|cx| make_session(cx, ScalingMode::FitWindow, false, 800, 600));
+        session.update(cx, |s, cx| {
+            let generation = s.connection_gen;
+            s.handle_session_event(SessionEvent::UntrustedCertificate(untrusted_certificate()), cx);
+            assert!(matches!(s.status, SessionStatus::UntrustedCertificate(_)));
+            assert!(s.handle.is_none());
+            // É o que faz o laço de eventos descartar o que a conexão recusada ainda enviar.
+            assert_ne!(s.connection_gen, generation);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn certificate_is_remembered_only_when_asked(cx: &mut TestAppContext) {
+        for (button, remembered) in [("certificate-once", false), ("certificate-trust", true)] {
+            let session = cx.update(|cx| make_session(cx, ScalingMode::FitWindow, false, 800, 600));
+            session.update(cx, |s, _| {
+                // Sem host a reconexão falha antes de abrir a rede.
+                s.conn.host.clear();
+                s.status = SessionStatus::UntrustedCertificate(untrusted_certificate());
+            });
+            let (_, cx) = cx.add_window_view(|_, _| TestHost {
+                session: session.clone(),
+                top_bar_height: 0.0,
+            });
+            draw_frame(cx);
+            let bounds = cx.debug_bounds(button).expect("botão visível");
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            session.update(cx, |s, _| {
+                assert!(!matches!(s.status, SessionStatus::UntrustedCertificate(_)));
+                let saved = s.storage.trusted_certificate("127.0.0.1:1");
+                assert_eq!(saved.is_some(), remembered);
+            });
+        }
     }
 
     fn draw_frame(cx: &mut gpui_kit::VisualTestContext) {

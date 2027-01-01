@@ -17,6 +17,7 @@ O **Windows RDP Manager** é um aplicativo de código aberto que roda no seu com
 | Conexões: nome, grupo, endereço, porta, usuário, domínio, gateway, notas, tags, preferências e data da última conexão | `%APPDATA%\windows-rdp-manager\connections.json` | Texto legível, protegido apenas pelas permissões da sua conta do Windows |
 | Senhas das conexões, quando você escolhe salvá-las | No mesmo arquivo | Criptografadas com o Windows DPAPI, vinculadas à sua conta do Windows |
 | Configurações, tamanho das janelas, versão usada e estado da verificação de atualizações | `%APPDATA%\windows-rdp-manager` | Texto legível |
+| Certificados em que você escolheu confiar: endereço do servidor, impressão digital e data | `%APPDATA%\windows-rdp-manager\trusted_certificates.json` | Texto legível |
 | Capturas de tela (PNG) e gravações (AVI, sem som) | `Imagens\Windows RDP Manager` ou a pasta que você escolher | Sem criptografia |
 | Backups (`.rdpbackup`) | Onde você salvar | Criptografados com AES-256-GCM e a senha mestra que você definir |
 | Arquivos temporários de atualização | Pasta temporária do Windows | Apagados pelo app ao iniciar |
@@ -33,7 +34,7 @@ Os nomes e endereços das conexões favoritas e recentes também aparecem na lis
 - **Teste de porta:** para mostrar se um servidor está disponível, o app abre uma conexão TCP com o endereço cadastrado, sem enviar credenciais. O teste periódico vem desativado.
 - **GitHub:** por padrão, o app procura atualizações ao iniciar e periodicamente, e pode baixá-las e instalá-las. O GitHub recebe seu endereço IP e a versão do app, conforme a [declaração de privacidade do GitHub](https://docs.github.com/pt/site-policy/privacy-policies/github-general-privacy-statement). Nenhum dado das suas conexões é enviado. Você pode desativar isso em Configurações.
 
-As sessões usam criptografia TLS, mas o app **não valida o certificado do servidor RDP**. Em redes não confiáveis, prefira uma VPN.
+As sessões usam criptografia TLS, e o app **valida o certificado do servidor RDP e do RD Gateway**. Se ele não puder ser validado, o que é comum em servidores com certificado autoassinado, a conexão é interrompida antes do envio da senha a esse servidor e o app mostra a impressão digital para você decidir se confia nele. A escolha pode ser lembrada por servidor, e o app avisa se o certificado mudar. Versões até a 1.6.23 aceitavam qualquer certificado.
 
 Os servidores a que você se conecta são administrados por você ou por terceiros, que têm suas próprias regras de privacidade.
 
@@ -43,7 +44,7 @@ Elas só são feitas quando você pede. As capturas também são copiadas para a
 
 ### Como apagar seus dados
 
-- Exclua uma conexão no app para remover seus dados e a senha salva.
+- Exclua uma conexão no app para remover seus dados, a senha salva e os certificados confiáveis que só ela usava.
 - Para remover tudo, desinstale o app e apague `%APPDATA%\windows-rdp-manager`. A desinstalação não apaga essa pasta.
 - Capturas, gravações e backups precisam ser apagados onde você os salvou.
 
@@ -66,6 +67,7 @@ Last updated: January 1, 2027.
 | Connections: name, group, address, port, user name, domain, gateway, notes, tags, preferences and last connection date | `%APPDATA%\windows-rdp-manager\connections.json` | Readable text, protected only by your Windows account permissions |
 | Connection passwords, when you choose to save them | Same file | Encrypted with Windows DPAPI, tied to your Windows account |
 | Settings, window sizes, version used and update check state | `%APPDATA%\windows-rdp-manager` | Readable text |
+| Certificates you chose to trust: server address, fingerprint and date | `%APPDATA%\windows-rdp-manager\trusted_certificates.json` | Readable text |
 | Screenshots (PNG) and recordings (AVI, no sound) | `Pictures\Windows RDP Manager` or the folder you choose | Not encrypted |
 | Backups (`.rdpbackup`) | Wherever you save them | Encrypted with AES-256-GCM and the master password you set |
 | Temporary update files | Windows temporary folder | Deleted by the app on startup |
@@ -82,7 +84,7 @@ The names and addresses of favorite and recent connections also appear in the Wi
 - **Port check:** to show whether a server is available, the app opens a TCP connection to the configured address, without sending credentials. Periodic checks are off by default.
 - **GitHub:** by default, the app checks for updates on startup and periodically, and may download and install them. GitHub receives your IP address and the app version, under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). No data about your connections is sent. You can turn this off in the app settings.
 
-Sessions use TLS encryption, but the app **does not validate the RDP server's certificate**. On untrusted networks, prefer a VPN.
+Sessions use TLS encryption, and the app **validates the certificate of the RDP server and the RD Gateway**. If it cannot be validated, which is common for servers with a self-signed certificate, the connection stops before the password is sent to that server and the app shows the fingerprint so you can decide whether to trust it. Your choice can be remembered for each server, and the app warns you if the certificate changes. Versions up to 1.6.23 accepted any certificate.
 
 The servers you connect to are run by you or by third parties, who have their own privacy practices.
 
@@ -92,7 +94,7 @@ They are made only when you ask for them. Screenshots are also copied to the Win
 
 ### How to delete your data
 
-- Delete a connection in the app to remove its data and saved password.
+- Delete a connection in the app to remove its data, saved password and the trusted certificates only it used.
 - To remove everything, uninstall the app and delete `%APPDATA%\windows-rdp-manager`. Uninstalling does not delete this folder.
 - Screenshots, recordings and backups must be deleted from wherever you saved them.
 

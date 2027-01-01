@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod capture;
+pub mod certificate_trust;
 pub mod crypto;
 pub mod device_redirection;
 pub mod ironrdp_session;

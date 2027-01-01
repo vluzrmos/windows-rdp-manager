@@ -1,5 +1,6 @@
 use std::net::TcpListener;
 use std::process::Command;
+use std::sync::Arc;
 
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -13,6 +14,7 @@ use windows_rdp_manager::models::{
 };
 use windows_rdp_manager::platform::keyboard_hook;
 use windows_rdp_manager::services::audio::SessionAudioControl;
+use windows_rdp_manager::services::certificate_trust::CertificateTrust;
 use windows_rdp_manager::services::crypto;
 use windows_rdp_manager::services::ironrdp_session;
 use windows_rdp_manager::services::ping;
@@ -139,8 +141,14 @@ fn ironrdp_desktop_size_and_config_mapping() {
         "Secret#123",
         (1920, 1080),
         &SessionAudioControl::new(false),
+        Arc::new(|_, _, _| false),
     )
     .unwrap();
+    assert_eq!(
+        config.certificate_validation(),
+        ironrdp_tls::CertificateValidation::Strict
+    );
+    assert!(config.certificate_validation_callback().is_some());
     assert_eq!(config.connector().desktop_size.width, 1920);
     assert_eq!(config.connector().desktop_size.height, 1080);
     assert!(config.connector().autologon);
@@ -445,6 +453,25 @@ fn live_rdp_test_server_handshake_and_frames() {
     conn.display.screen_mode = ScreenMode::Windowed;
     conn.display.smart_sizing = false;
 
+    // O certificado do container é autoassinado: a primeira tentativa precisa ser recusada.
+    let dir = tempfile::tempdir().unwrap();
+    let trust = CertificateTrust::new(Arc::new(StorageService::with_dir(dir.path().into())));
+    let (_handle, rx) = ironrdp_session::spawn_session(
+        &conn,
+        &password,
+        (1280, 720),
+        &SessionAudioControl::new(false),
+        &trust,
+    )
+    .expect("spawn_session");
+    match rx.recv_blocking() {
+        Ok(SessionEvent::UntrustedCertificate(certificate)) => {
+            eprintln!("[rdp-test] {certificate:?}");
+            trust.trust(&certificate).unwrap();
+        }
+        other => panic!("esperava o aviso de certificado, veio {other:?}"),
+    }
+
     let t0 = Instant::now();
     let (handle, rx) =
         ironrdp_session::spawn_session(
@@ -452,6 +479,7 @@ fn live_rdp_test_server_handshake_and_frames() {
             &password,
             (1280, 720),
             &SessionAudioControl::new(false),
+            &trust,
         )
         .expect("spawn_session");
 
@@ -491,6 +519,10 @@ fn live_rdp_test_server_handshake_and_frames() {
                 last_frame = Some((bgra, width, height));
             }
             Ok(SessionEvent::Pointer(_)) => {}
+            Ok(SessionEvent::UntrustedCertificate(certificate)) => {
+                failure = Some(format!("certificado recusado de novo: {certificate:?}"));
+                break;
+            }
             Ok(SessionEvent::Disconnected(reason)) => {
                 failure = Some(reason);
                 break;

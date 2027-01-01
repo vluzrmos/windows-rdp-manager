@@ -1,8 +1,9 @@
 //! Áudio das sessões: configuração do cliente RDP e controles do crate em `vendor/ironrdp-rdpsnd-native`.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use ironrdp_client::config::Config;
 use ironrdp_rdpeai::client::RdpeaiCaptureHandler as _;
 use ironrdp_rdpeai::pdu::pcm_format;
 use ironrdp_rdpsnd_native::capture::CaptureConfig;
@@ -19,6 +20,10 @@ fn connection(audio_mode: u8) -> RdpConnection {
     .unwrap()
 }
 
+fn config(conn: &RdpConnection, audio: &SessionAudioControl) -> Config {
+    build_ironrdp_config(conn, "x", (1280, 720), audio, Arc::new(|_, _, _| false)).unwrap()
+}
+
 /// Sem RDPDR o Windows remoto mostra "Nenhum dispositivo de som", mesmo com o som redirecionado.
 #[test]
 fn sound_works_without_redirected_drives_or_printers() {
@@ -26,7 +31,7 @@ fn sound_works_without_redirected_drives_or_printers() {
     assert!(!conn.resources.redirect_drives && !conn.resources.redirect_printers);
 
     let audio = SessionAudioControl::new(false);
-    let config = build_ironrdp_config(&conn, "x", (1280, 720), &audio).unwrap();
+    let config = config(&conn, &audio);
     let channels = config.channels();
     assert!(channels.rdpdr.enabled);
     assert!(channels.sound);
@@ -39,7 +44,7 @@ fn sound_works_without_redirected_drives_or_printers() {
 fn audio_mode_distinguishes_remote_playback_from_no_sound() {
     let mode = |audio_mode| {
         let audio = SessionAudioControl::new(false);
-        let config = build_ironrdp_config(&connection(audio_mode), "x", (1280, 720), &audio).unwrap();
+        let config = config(&connection(audio_mode), &audio);
         format!("{:?}", config.connector().audio_playback_mode())
     };
     assert_eq!([mode(0), mode(1), mode(2)], ["Client", "Server", "Disabled"]);

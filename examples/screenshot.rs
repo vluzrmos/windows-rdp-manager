@@ -16,11 +16,12 @@ use image::{Frame, Rgba, RgbaImage};
 use ironrdp_rdpsnd_native::AudioDeviceInfo;
 use serde_json::{Value, json};
 
-use windows_rdp_manager::models::PingResult;
+use windows_rdp_manager::models::{PingResult, TrustedCertificate};
 use windows_rdp_manager::platform::app_identity::APP_USER_MODEL_ID;
 use windows_rdp_manager::platform::single_instance::CliArgs;
 use windows_rdp_manager::platform::{AppEvent, window_control};
 use windows_rdp_manager::services::audio::AudioDevices;
+use windows_rdp_manager::services::certificate_trust::{UntrustedCertificate, fingerprint};
 use windows_rdp_manager::services::ironrdp_session::SessionStatus;
 use windows_rdp_manager::services::storage::StorageService;
 use windows_rdp_manager::services::updater::{ReleaseInfo, UpdateStatus};
@@ -168,21 +169,27 @@ fn open_screen(
             });
             app.is_update_modal_open = true;
         }
-        "session" | "session-ended" | "session-fullscreen" => {
+        "session" | "session-ended" | "session-fullscreen" | "certificate"
+        | "certificate-changed" => {
             let ended = screen == "session-ended";
+            let certificate = screen.starts_with("certificate");
             for (idx, conn) in app.connections.clone().into_iter().take(3).enumerate() {
                 let (id, tx, storage) = (conn.id.clone(), app.app_tx.clone(), app.storage.clone());
                 let session = cx.new(|cx| {
                     let mut session = RdpSession::new(conn, tx, storage, cx);
-                    session.current_frame = Some(demo_desktop());
+                    session.current_frame = (!certificate).then(demo_desktop);
                     session.frame_size = (1600, 900);
-                    session.status = if ended && idx == 0 {
+                    session.status = if certificate && idx == 0 {
+                        SessionStatus::UntrustedCertificate(demo_certificate(
+                            screen == "certificate-changed",
+                        ))
+                    } else if ended && idx == 0 {
                         SessionStatus::Disconnected("o servidor fechou a conexão.".into())
                     } else {
                         SessionStatus::Connected
                     };
                     session.is_fullscreen = screen == "session-fullscreen";
-                    session.open_menu = (!ended).then_some(SessionMenuKind::Volume);
+                    session.open_menu = (!ended && !certificate).then_some(SessionMenuKind::Volume);
                     session
                 });
                 app.sessions.insert(id.clone(), session);
@@ -192,6 +199,21 @@ fn open_screen(
         }
         other => panic!("tela desconhecida: {other}"),
     }
+}
+
+fn demo_certificate(changed: bool) -> Box<UntrustedCertificate> {
+    Box::new(UntrustedCertificate {
+        endpoint: if changed { "gateway.exemplo.com:443" } else { "10.0.1.15:3389" }.into(),
+        is_gateway: changed,
+        fingerprint: fingerprint(b"novo"),
+        reason: "O certificado não foi emitido por uma autoridade confiável.",
+        subject: Some(if changed { "gateway.exemplo.com" } else { "PRD-APP-SERVER-01" }.into()),
+        valid_until: Some("14/05/2028".into()),
+        previous: changed.then(|| TrustedCertificate {
+            fingerprint: fingerprint(b"anterior"),
+            trusted_at: 1_790_000_000_000,
+        }),
+    })
 }
 
 /// Área de trabalho remota fictícia, em BGRA como as imagens da sessão.

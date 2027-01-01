@@ -8,10 +8,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::models::{
-    AppSettings, ExportData, RdpConnection, UpdateCheckState, WindowKey, WindowSize, WindowSizes,
+    AppSettings, ExportData, RdpConnection, TrustedCertificate, TrustedCertificates,
+    UpdateCheckState, WindowKey, WindowSize, WindowSizes,
 };
 use crate::platform::app_identity::DATA_DIR_NAME;
-use crate::services::crypto;
+use crate::services::{certificate_trust, crypto};
 
 pub struct StorageService {
     data_dir: PathBuf,
@@ -69,6 +70,10 @@ impl StorageService {
 
     fn window_state_file(&self) -> PathBuf {
         self.data_dir.join("window_state.json")
+    }
+
+    fn trusted_certificates_file(&self) -> PathBuf {
+        self.data_dir.join("trusted_certificates.json")
     }
 
     fn last_version_file(&self) -> PathBuf {
@@ -185,13 +190,68 @@ impl StorageService {
     pub fn delete_connection(&self, id: &str) -> Result<bool> {
         let _guard = self.io_lock.lock().unwrap();
         let mut connections = self.read_raw_connections();
-        let initial_len = connections.len();
-        connections.retain(|c| c.id != id);
-        if connections.len() != initial_len {
-            self.write_raw_connections(&connections)?;
-            return Ok(true);
+        let Some(idx) = connections.iter().position(|c| c.id == id) else {
+            return Ok(false);
+        };
+        let removed = connections.remove(idx);
+        self.write_raw_connections(&connections)?;
+        // A conexão já foi excluída: falhar aqui só deixa uma impressão digital sem uso.
+        let _ = self.forget_unused_certificates(&removed, &connections);
+        Ok(true)
+    }
+
+    /// Esquece os certificados dos servidores que só a conexão removida usava.
+    fn forget_unused_certificates(
+        &self,
+        removed: &RdpConnection,
+        remaining: &[RdpConnection],
+    ) -> Result<()> {
+        let mut certificates = self.read_trusted_certificates();
+        let initial_len = certificates.len();
+        for endpoint in certificate_trust::connection_endpoints(removed) {
+            let in_use = remaining
+                .iter()
+                .any(|c| certificate_trust::connection_endpoints(c).contains(&endpoint));
+            if !in_use {
+                certificates.remove(&endpoint);
+            }
         }
-        Ok(false)
+        if certificates.len() == initial_len {
+            return Ok(());
+        }
+        self.write_trusted_certificates(&certificates)
+    }
+
+    /// Arquivo ausente ou inválido vira lista vazia: o app volta a perguntar.
+    fn read_trusted_certificates(&self) -> TrustedCertificates {
+        fs::read_to_string(self.trusted_certificates_file())
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_trusted_certificates(&self, certificates: &TrustedCertificates) -> Result<()> {
+        let json = serde_json::to_string_pretty(certificates)?;
+        self.write_atomic(&self.trusted_certificates_file(), &json)
+    }
+
+    pub fn trusted_certificate(&self, endpoint: &str) -> Option<TrustedCertificate> {
+        let _guard = self.io_lock.lock().unwrap();
+        self.read_trusted_certificates().remove(endpoint)
+    }
+
+    /// Passa a confiar no certificado, no lugar do que estava guardado para o servidor.
+    pub fn trust_certificate(&self, endpoint: &str, fingerprint: &str) -> Result<()> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut certificates = self.read_trusted_certificates();
+        certificates.insert(
+            endpoint.to_string(),
+            TrustedCertificate {
+                fingerprint: fingerprint.to_string(),
+                trusted_at: now_ms(),
+            },
+        );
+        self.write_trusted_certificates(&certificates)
     }
 
     /// Descriptografa a senha de uma conexão específica (para revelar ou conectar).
